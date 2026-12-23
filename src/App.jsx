@@ -394,7 +394,6 @@ function App() {
                 config={config}
                 active={currentStep === 6}
                 loading={loading}
-                onThresholdChange={threshold => handleConfigChange('threshold', threshold)}
                 featureNames={featureNames}
                 timeColumn={timeColumn}
                 finalizedThreshold={finalizedThreshold}

@@ -732,7 +732,7 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
     Math.pow(10, -3 + i * 0.15)
   );
 
-  onProgress('Selecting the STLSQ threshold using validation data');
+  onProgress('Evaluating STLSQ threshold candidates on validation data');
   await new Promise(resolve => setTimeout(resolve, 0));
   let selectedThreshold = cfg.threshold;
   const thresholdResults = [];
