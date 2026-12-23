@@ -64,6 +64,28 @@ function derivativeSubstitution(method, rowIndex, featureIndex, X, t, derivative
   return `(${value(right)} − ${value(left)}) / (${formatNumber(t[right])} − ${formatNumber(t[left])}) = ${formatNumber(derivative)}`
 }
 
+function librarySubstitution(term, values) {
+  const value = index => formatNumber(values[index])
+  if (term === 'constant') return '1'
+
+  const interaction = term.match(/^x(\d+)\*(sin|cos)\(x(\d+)\)$/)
+  if (interaction) {
+    return `${value(Number(interaction[1]))} × ${interaction[2]}(${value(Number(interaction[3]))})`
+  }
+
+  const trigonometric = term.match(/^(sin|cos)\(x(\d+)\)$/)
+  if (trigonometric) {
+    return `${trigonometric[1]}(${value(Number(trigonometric[2]))})`
+  }
+
+  if (/^\d+(,\d+)+$/.test(term)) {
+    return term.split(',').map(index => value(Number(index))).join(' × ')
+  }
+
+  const linear = term.match(/^x(\d+)$/)
+  return linear ? value(Number(linear[1])) : term
+}
+
 function PreprocessingPanel({ data, results, active, loading, featureNames, timeColumn, config, onConfigChange }) {
   const chartRef = useRef(null)
   const [showNormalized, setShowNormalized] = useState(false)
@@ -284,6 +306,7 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
   const selectedDerivative = walkthrough?.derivativeMatrix[sampleIndex] || []
   const libraryRows = walkthrough?.library.termNames.slice(0, 12).map((term, index) => ({
     term,
+    substitution: librarySubstitution(walkthrough.library.terms[index], selectedModelX),
     value: walkthrough.library.termValues[index][0]
   })) || []
   const derivativeMethodFormula = derivativeMethod === 'savgol'
@@ -527,11 +550,12 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
           </p>
           <div className="table-container" style={{overflowX: 'auto'}}>
             <table className="table">
-              <thead><tr><th>Library term</th><th>Value at this row</th></tr></thead>
+              <thead><tr><th>Library term</th><th>Substitute this row's values</th><th>Result</th></tr></thead>
               <tbody>
                 {libraryRows.map(row => (
                   <tr key={row.term}>
                     <td><code>{row.term}</code></td>
+                    <td><code>{row.substitution}</code></td>
                     <td>{formatNumber(row.value)}</td>
                   </tr>
                 ))}
