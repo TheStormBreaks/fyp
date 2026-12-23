@@ -287,10 +287,10 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
     value: walkthrough.library.termValues[index][0]
   })) || []
   const derivativeMethodFormula = derivativeMethod === 'savgol'
-    ? 'Uniform interior points: ẋᵢ ≈ (−0.2xᵢ₋₂ − 0.1xᵢ₋₁ + 0.1xᵢ₊₁ + 0.2xᵢ₊₂) / Δt. Edges or uneven time steps use finite differences.'
+    ? 'Uniform interior points: żᵢ ≈ (−0.2zᵢ₋₂ − 0.1zᵢ₋₁ + 0.1zᵢ₊₁ + 0.2zᵢ₊₂) / Δt. Edges or uneven time steps use finite differences.'
     : derivativeMethod === 'spline'
       ? 'This implementation currently uses finite differences as the spline fallback.'
-      : 'Interior points: ẋᵢ ≈ (xᵢ₊₁ − xᵢ₋₁) / (tᵢ₊₁ − tᵢ₋₁); endpoints use one-sided differences.'
+      : 'Interior points: żᵢ ≈ (zᵢ₊₁ − zᵢ₋₁) / (tᵢ₊₁ − tᵢ₋₁); endpoints use one-sided differences.'
 
   return (
     <div className="panel active" role="tabpanel" aria-label="Preprocessing">
@@ -447,7 +447,7 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
             <div className="card-title">Worked example from your data</div>
           </div>
           <p style={{color: 'var(--fg-secondary)', marginBottom: '1rem'}}>
-            This uses a row from the training split. The same calculation is generated from every uploaded dataset.
+            This uses a row from the training split. Training statistics are used to select the equation; after selection, the final model is refit on Train + Validation before testing.
           </p>
           <label style={{display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1rem'}}>
             <span>Training row</span>
@@ -478,7 +478,7 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
                   <th>Training μ</th>
                   <th>Training σ</th>
                   <th>Value used by SINDy</th>
-                  <th>Derivative substitution</th>
+                  <th>d(model input)/dt substitution</th>
                 </tr>
               </thead>
               <tbody>
