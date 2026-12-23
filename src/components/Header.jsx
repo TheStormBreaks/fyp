@@ -1,5 +1,5 @@
 import React from 'react'
-import { Brain, Loader2, Settings, Upload, X } from 'lucide-react'
+import { Download, Loader2, Settings, Upload, X } from 'lucide-react'
 
 function Header({
   config,
@@ -15,7 +15,9 @@ function Header({
   onBuiltinSelect,
   onFileUpload,
   uploadedFile,
-  onClearUpload
+  onClearUpload,
+  onExportResults,
+  hasResults
 }) {
   const fileInputRef = React.useRef(null)
   const completedThresholds = thresholdLog.filter(entry => entry.status === 'complete').length
@@ -27,30 +29,15 @@ function Header({
   }
 
   return (
-    <header className="header simple-header">
-      <div className="container">
-        <div className="simple-header-title">
-          <Brain size={22} aria-hidden="true" />
-          <div>
-            <h1>SINDy Model Discovery</h1>
-            <p>Upload a time-series CSV to compare predictions.</p>
-          </div>
-          <button
-            className="btn btn-ghost settings-button"
-            onClick={() => setShowConfig(!showConfig)}
-            disabled={loading}
-            aria-expanded={showConfig}
-          >
-            <Settings size={16} /> Settings
-          </button>
-        </div>
-
-        <div className="simple-data-controls">
+    <header className="workspace-topbar">
+      <div className="workspace-topbar-inner">
+        <div className="workspace-topbar-actions">
           {dataSource !== 'upload' && (
-            <label className="simple-sample-select">
-              <span>Sample</span>
+            <label className="dataset-control">
+              <span className="visually-hidden">Dataset</span>
               <select
                 className="input"
+                aria-label="Dataset"
                 value={selectedBuiltin || ''}
                 onChange={event => onBuiltinSelect(event.target.value)}
                 disabled={loading}
@@ -69,25 +56,25 @@ function Header({
             onChange={handleFileSelect}
             disabled={loading}
             className="visually-hidden"
+            aria-hidden="true"
+            tabIndex={-1}
           />
           <button
             type="button"
-            className="btn btn-primary"
+            className="workspace-button workspace-button-soft"
             onClick={() => fileInputRef.current?.click()}
             disabled={loading}
           >
             <Upload size={16} />
             {uploadedFile ? 'Choose another CSV' : 'Upload CSV'}
           </button>
-
           {uploadedFile && (
             <span className="uploaded-filename">{uploadedFile.name}</span>
           )}
-
           {uploadedFile && (
             <button
               type="button"
-              className="btn btn-ghost"
+              className="workspace-button workspace-button-quiet"
               onClick={onClearUpload}
               disabled={loading}
               aria-label="Remove uploaded dataset"
@@ -95,37 +82,56 @@ function Header({
               <X size={16} /> Remove
             </button>
           )}
-
         </div>
 
-        {loading && (
-          <div className="processing-status" role="status" aria-live="polite">
-            <Loader2 size={16} className="animate-spin" />
-            <span>{processingStage || 'Processing dataset'}</span>
-          </div>
-        )}
-        {thresholdLog.length > 0 && (
-          <details className="threshold-log" open={loading}>
-            <summary>
-              STLSQ validation thresholds ({completedThresholds}/{thresholdLog.length} complete)
-            </summary>
-            <ol style={{maxHeight: '180px', overflowY: 'auto', paddingLeft: '1.5rem', margin: '0.5rem 0', fontFamily: 'monospace', fontSize: '0.8rem'}}>
-              {thresholdLog.map(entry => (
-                <li key={entry.index}>
-                  <strong>λ = {entry.threshold.toPrecision(4)}</strong>
-                  {entry.status === 'complete'
-                    ? ` · validation RMSE ${Number.isFinite(entry.rmse) ? entry.rmse.toPrecision(4) : 'N/A'} · R² ${Number.isFinite(entry.r2) ? entry.r2.toPrecision(4) : 'N/A'}`
-                    : ' · testing…'}
-                </li>
-              ))}
-            </ol>
-          </details>
-        )}
+        <div className="workspace-topbar-actions">
+          <button
+            type="button"
+            className="workspace-button workspace-button-soft"
+            onClick={() => setShowConfig(!showConfig)}
+            disabled={loading}
+            aria-expanded={showConfig}
+          >
+            <Settings size={16} /> Settings
+          </button>
+          <button
+            type="button"
+            className="workspace-button workspace-button-primary"
+            onClick={onExportResults}
+            disabled={!hasResults || loading}
+          >
+            <Download size={16} /> Export results
+          </button>
+        </div>
       </div>
 
+      {loading && (
+        <div className="processing-status" role="status" aria-live="polite">
+          <Loader2 size={16} className="animate-spin" />
+          <span>{processingStage || 'Processing dataset'}</span>
+        </div>
+      )}
+      {thresholdLog.length > 0 && (
+        <details className="threshold-log" open={loading}>
+          <summary>
+            STLSQ validation thresholds ({completedThresholds}/{thresholdLog.length} complete)
+          </summary>
+          <ol>
+            {thresholdLog.map(entry => (
+              <li key={entry.index}>
+                <strong>λ = {entry.threshold.toPrecision(4)}</strong>
+                {entry.status === 'complete'
+                  ? ` · validation RMSE ${Number.isFinite(entry.rmse) ? entry.rmse.toPrecision(4) : 'N/A'} · R² ${Number.isFinite(entry.r2) ? entry.r2.toPrecision(4) : 'N/A'}`
+                  : ' · testing…'}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+
       {showConfig && (
-        <div className="config-panel simple-config-panel">
-          <div className="container simple-config-grid">
+        <div className="workspace-settings">
+          <div className="workspace-settings-grid">
             <label className="label">
               Sparsity threshold (λ)
               <input
@@ -171,7 +177,7 @@ function Header({
                 onChange={event => onConfigChange('maxIter', Number(event.target.value))}
               />
             </label>
-            <label className="label" style={{display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
+            <label className="workspace-normalize-option">
               <input
                 type="checkbox"
                 checked={config.normalizeData}

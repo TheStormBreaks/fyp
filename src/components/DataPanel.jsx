@@ -40,7 +40,7 @@ function generateColors(n) {
   return colors
 }
 
-function DataPanel({ data, results, active, loading, featureNames, timeColumn, dataMetadata }) {
+function DataPanel({ data, results, active, loading, featureNames, timeColumn, dataMetadata, compact = false, onInspectData }) {
   const chartRef = useRef(null)
   const [viewMode, setViewMode] = useState('chart')
   const [selectedFeatures, setSelectedFeatures] = useState([])
@@ -328,6 +328,77 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
   const datasetTitle = dataMetadata?.name || 'Time Series Data'
   const datasetCategory = dataMetadata?.category || 'Dynamical System'
   const datasetDescription = dataMetadata?.description || 'Uploaded or built-in dynamical system data'
+  const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
+  const modelCoefficients = results?.model?.coefficients || []
+  const activeCoefficientCount = modelCoefficients.flat().filter(value => Math.abs(value) > 1e-10).length
+  const modelComparison = results?.comparison || {}
+
+  if (compact) {
+    const metrics = [
+      { label: 'SINDy', value: modelComparison.governingEquation?.overall?.RMSE },
+      { label: 'Ridge baseline', value: modelComparison.baseline?.overall?.RMSE }
+    ]
+
+    return (
+      <div className="overview-dashboard">
+        <section className="workspace-card overview-chart-card">
+          <div className="overview-card-heading">
+            <div>
+              <h3>Observed dynamics</h3>
+              <p>{featureNames.length} variables · {data.length.toLocaleString()} samples · {results?.data?.X_test?.length || 0} held out for testing</p>
+            </div>
+            <button type="button" className="workspace-text-button" onClick={onInspectData}>
+              Inspect data <ChevronDown aria-hidden="true" />
+            </button>
+          </div>
+          <div className="chart-container overview-chart">
+            <div ref={chartRef} style={{width: '100%', height: '100%'}} />
+          </div>
+        </section>
+
+        <div className="overview-summary-grid">
+          <section className="workspace-card">
+            <div className="overview-card-heading">
+              <h3>Discovered equations</h3>
+              {equations.length > 0 && (
+                <button
+                  type="button"
+                  className="workspace-text-button"
+                  onClick={() => navigator.clipboard?.writeText(equations.join('\n'))}
+                >
+                  Copy
+                </button>
+              )}
+            </div>
+            <div className="overview-equations">
+              {equations.length > 0
+                ? equations.map((equation, index) => <div key={index}>{equation}</div>)
+                : <p>Equations will appear after analysis finishes.</p>}
+            </div>
+            <p className="overview-card-footnote">
+              {activeCoefficientCount} active coefficients · λ = {results?.model?.threshold ?? '—'}
+            </p>
+          </section>
+
+          <section className="workspace-card">
+            <div className="overview-card-heading">
+              <h3>Test-set error</h3>
+              <span className="overview-metric-caption">RMSE · lower is better</span>
+            </div>
+            <div className="overview-metrics">
+              {metrics.map(metric => (
+                <div className="overview-metric-row" key={metric.label}>
+                  <span>{metric.label}</span>
+                  <strong>{Number.isFinite(metric.value) ? metric.value.toPrecision(5) : '—'}</strong>
+                </div>
+              ))}
+            </div>
+            <p className="overview-card-footnote">Both models are evaluated on the same held-out time points.</p>
+          </section>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="panel active" role="tabpanel" aria-label="Data Exploration">

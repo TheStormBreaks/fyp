@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
+import { Activity, BookOpen, Database, LayoutDashboard, LineChart, Sigma, SlidersHorizontal, Table2, Target } from 'lucide-react'
 import Header from './components/Header'
 import DataPanel from './components/DataPanel'
 import PreprocessingPanel from './components/PreprocessingPanel'
@@ -10,8 +11,18 @@ import MethodologyPanel from './components/MethodologyPanel'
 import Footer from './components/Footer'
 import { getBuiltinDatasets } from './utils/dataLoader'
 
+const steps = [
+  { id: 'overview', label: 'Overview', group: 'Analysis', Icon: LayoutDashboard },
+  { id: 'data', label: 'Data & features', group: 'Analysis', Icon: Database },
+  { id: 'preprocessing', label: 'Preprocessing', group: 'Analysis', Icon: Activity },
+  { id: 'library', label: 'Feature library', group: 'Analysis', Icon: Table2 },
+  { id: 'regression', label: 'STLSQ', group: 'Experiments', Icon: Sigma },
+  { id: 'selection', label: 'Model selection', group: 'Experiments', Icon: SlidersHorizontal },
+  { id: 'results', label: 'Validation', group: 'Experiments', Icon: LineChart }
+]
+
 function App() {
-  const [currentStep, setCurrentStep] = useState(1)
+  const [currentStep, setCurrentStep] = useState(0)
   const [analysisResults, setAnalysisResults] = useState(null)
   const [config, setConfig] = useState({
     threshold: 0.05,
@@ -37,16 +48,6 @@ function App() {
   const [builtinDatasets, setBuiltinDatasets] = useState([])
   const workerRef = useRef(null)
   const analysisReadyRef = useRef(false)
-
-  const steps = [
-    { id: 'methodology', label: 'Overview' },
-    { id: 'data', label: 'Data' },
-    { id: 'preprocessing', label: 'Preprocess' },
-    { id: 'library', label: 'Feature library' },
-    { id: 'regression', label: 'STLSQ' },
-    { id: 'selection', label: 'Model selection' },
-    { id: 'results', label: 'Validation' }
-  ]
 
   // Load built-in dataset list on mount
   useEffect(() => {
@@ -132,6 +133,24 @@ function App() {
 
   const handleStepClick = (index) => {
     setCurrentStep(index)
+    window.scrollTo(0, 0)
+  }
+
+  const handleExportResults = () => {
+    if (!analysisResults) return
+    const blob = new Blob([JSON.stringify({
+      dataset: dataMetadata,
+      timeColumn,
+      featureNames,
+      config,
+      results: analysisResults
+    }, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${dataMetadata?.name || 'sindy-results'}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 2000)
   }
 
   // Load a built-in dataset
@@ -206,122 +225,185 @@ function App() {
     }
   }
 
+  const activePage = steps[currentStep]
+  const isMethodology = currentStep === steps.length
+  const pageTitle = currentStep === 0
+    ? dataMetadata?.name || 'Overview'
+    : isMethodology ? 'Methodology' : activePage.label
+  const pageDescription = [
+    'Review the observed time series, discovered equations, and model performance.',
+    'Inspect the uploaded samples, data quality, and summary statistics.',
+    'Explore the derivative estimates and preprocessing choices used by the model.',
+    'Review the candidate terms generated from the dataset features.',
+    'See how sequential thresholding builds sparse governing equations.',
+    'Compare model-selection criteria and the selected sparse model.',
+    'Compare predictions with held-out observations and review validation metrics.'
+  ][currentStep] || 'Learn how the SINDy analysis pipeline turns data into a governing equation.'
+
   return (
-    <div className="app">
-      <Header
-        config={config}
-        onConfigChange={handleConfigChange}
-        showConfig={showConfig}
-        setShowConfig={setShowConfig}
-        loading={loading}
-        processingStage={processingStage}
-        thresholdLog={thresholdLog}
-        dataSource={dataSource}
-        selectedBuiltin={selectedBuiltin}
-        builtinDatasets={builtinDatasets}
-        onBuiltinSelect={handleBuiltinSelect}
-        onFileUpload={handleFileUpload}
-        uploadedFile={uploadedFile}
-        onClearUpload={handleClearUpload}
-      />
-
-      <main className="main-content">
-        <div className="container">
-          {/* Progress Steps */}
-          <nav className="steps-container simple-steps no-print" aria-label="Analysis steps">
-            <div className="steps">
-              {steps.map((step, index) => (
-                <button
-                  key={step.id}
-                  className={`step ${index < currentStep ? 'completed' : ''} ${index === currentStep ? 'active' : ''}`}
-                  onClick={() => handleStepClick(index)}
-                  aria-current={index === currentStep ? 'step' : undefined}
-                  disabled={loading}
-                >
-                  <span className="step-label">{step.label}</span>
-                </button>
+    <div className="workspace-shell">
+      <aside className="workspace-sidebar">
+        <div className="workspace-brand">
+          <svg viewBox="0 0 44 44" width="38" height="38" aria-hidden="true">
+            <g stroke="currentColor" fill="none" strokeWidth="1.7">
+              {[0, 60, 120].map(angle => (
+                <ellipse key={angle} cx="22" cy="22" rx="8" ry="20" transform={`rotate(${angle} 22 22)`} />
               ))}
+            </g>
+            <circle cx="22" cy="22" r="2.8" fill="currentColor" />
+          </svg>
+          <div>
+            <strong>SINDy</strong>
+            <span>Equation lab</span>
+          </div>
+        </div>
+        <nav className="workspace-nav" aria-label="Analysis steps">
+          {['Analysis', 'Experiments'].map(group => (
+            <div key={group}>
+              <div className="workspace-nav-title">{group}</div>
+              {steps.map((step, index) => {
+                if (step.group !== group) return null
+                const Icon = step.Icon
+                return (
+                  <button
+                    key={step.id}
+                    type="button"
+                    className="workspace-nav-item"
+                    aria-current={index === currentStep ? 'page' : undefined}
+                    onClick={() => handleStepClick(index)}
+                    disabled={loading}
+                  >
+                    <Icon aria-hidden="true" />
+                    <span>{step.label}</span>
+                  </button>
+                )
+              })}
             </div>
-          </nav>
+          ))}
+        </nav>
+        <div className="workspace-rail-footer">
+          <button
+            type="button"
+            className="workspace-nav-item workspace-methodology-link"
+            aria-current={isMethodology ? 'page' : undefined}
+            onClick={() => handleStepClick(steps.length)}
+          >
+            <BookOpen aria-hidden="true" />
+            <span>Methodology</span>
+          </button>
+          <p>Sparse Identification of Nonlinear Dynamics</p>
+        </div>
+      </aside>
 
-          {/* Error Display */}
+      <main className="workspace-main">
+        <Header
+          config={config}
+          onConfigChange={handleConfigChange}
+          showConfig={showConfig}
+          setShowConfig={setShowConfig}
+          loading={loading}
+          processingStage={processingStage}
+          thresholdLog={thresholdLog}
+          dataSource={dataSource}
+          selectedBuiltin={selectedBuiltin}
+          builtinDatasets={builtinDatasets}
+          onBuiltinSelect={handleBuiltinSelect}
+          onFileUpload={handleFileUpload}
+          uploadedFile={uploadedFile}
+          onClearUpload={handleClearUpload}
+          onExportResults={handleExportResults}
+          hasResults={Boolean(analysisResults)}
+        />
+        <div className="workspace-content">
+          <div className="workspace-intro">
+            <div className="workspace-eyebrow">
+              {dataMetadata?.source || 'Dataset'} <span>/</span> {data?.length?.toLocaleString() || '—'} samples
+            </div>
+            <h1>{pageTitle}</h1>
+            <p>{currentStep === 0 && dataMetadata?.description ? dataMetadata.description : pageDescription}</p>
+          </div>
+
           {error && (
-            <div className="card animate-slide-up" style={{borderColor: 'var(--error)', marginBottom: '1.5rem'}}>
-              <div style={{display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--error)'}}>
-                <span style={{fontSize: '1.25rem'}}>⚠</span>
-                <span>{error}</span>
+            <div className="workspace-alert" role="alert">
+              <strong>Analysis error</strong>
+              <span>{error}</span>
+            </div>
+          )}
+
+          {data ? (
+            <div className="workspace-page">
+              <DataPanel
+                data={data}
+                results={analysisResults}
+                active={currentStep === 0 || currentStep === 1}
+                compact={currentStep === 0}
+                onInspectData={() => handleStepClick(1)}
+                loading={loading}
+                featureNames={featureNames}
+                timeColumn={timeColumn}
+                dataMetadata={dataMetadata}
+              />
+              <PreprocessingPanel
+                data={data}
+                results={analysisResults}
+                active={currentStep === 2}
+                loading={loading}
+                featureNames={featureNames}
+                timeColumn={timeColumn}
+                config={config}
+                onConfigChange={handleConfigChange}
+              />
+              <LibraryPanel
+                data={data}
+                results={analysisResults}
+                config={config}
+                active={currentStep === 3}
+                loading={loading}
+                featureNames={featureNames}
+                timeColumn={timeColumn}
+              />
+              <RegressionPanel
+                data={data}
+                results={analysisResults}
+                config={config}
+                active={currentStep === 4}
+                loading={loading}
+                featureNames={featureNames}
+                timeColumn={timeColumn}
+              />
+              <ModelSelectionPanel
+                data={data}
+                results={analysisResults}
+                config={config}
+                active={currentStep === 5}
+                loading={loading}
+                featureNames={featureNames}
+                timeColumn={timeColumn}
+              />
+              <ResultsPanel
+                data={data}
+                results={analysisResults}
+                config={config}
+                active={currentStep === 6}
+                loading={loading}
+                onThresholdChange={threshold => handleConfigChange('threshold', threshold)}
+                featureNames={featureNames}
+                timeColumn={timeColumn}
+              />
+              <MethodologyPanel active={isMethodology} />
+            </div>
+          ) : (
+            <section className="workspace-loading-card" role="status">
+              <span className="animate-spin" aria-hidden="true">◌</span>
+              <div>
+                <strong>{loading ? processingStage || 'Preparing analysis' : 'No dataset loaded'}</strong>
+                <p>{loading ? 'The analysis runs locally while your data is prepared.' : 'Choose a sample dataset or upload a CSV to begin.'}</p>
               </div>
-            </div>
+            </section>
           )}
-
-          {data && (
-            <div className="panels" style={{minHeight: '500px'}}>
-            <MethodologyPanel
-              active={currentStep === 0}
-            />
-            <DataPanel
-              data={data}
-              results={analysisResults}
-              active={currentStep === 1}
-              loading={loading}
-              featureNames={featureNames}
-              timeColumn={timeColumn}
-              dataMetadata={dataMetadata}
-            />
-            <PreprocessingPanel
-              data={data}
-              results={analysisResults}
-              active={currentStep === 2}
-              loading={loading}
-              featureNames={featureNames}
-              timeColumn={timeColumn}
-              config={config}
-              onConfigChange={handleConfigChange}
-            />
-            <LibraryPanel
-              data={data}
-              results={analysisResults}
-              config={config}
-              active={currentStep === 3}
-              loading={loading}
-              featureNames={featureNames}
-              timeColumn={timeColumn}
-            />
-            <RegressionPanel
-              data={data}
-              results={analysisResults}
-              config={config}
-              active={currentStep === 4}
-              loading={loading}
-              featureNames={featureNames}
-              timeColumn={timeColumn}
-            />
-            <ModelSelectionPanel
-              data={data}
-              results={analysisResults}
-              config={config}
-              active={currentStep === 5}
-              loading={loading}
-              featureNames={featureNames}
-              timeColumn={timeColumn}
-            />
-            <ResultsPanel
-              data={data}
-              results={analysisResults}
-              config={config}
-              active={currentStep === 6}
-              loading={loading}
-              onThresholdChange={(threshold) => handleConfigChange('threshold', threshold)}
-              featureNames={featureNames}
-              timeColumn={timeColumn}
-            />
-            </div>
-          )}
-
+          <Footer />
         </div>
       </main>
-
-      <Footer />
     </div>
   )
 }
