@@ -19,6 +19,8 @@ function equationToLatex(equation, featureNames) {
     : lhsText.trim()
 
   const rawRhs = rhsParts.join('=').trim()
+    .replace(/\s*\+\s*-\s*/g, ' - ')
+    .replace(/\s*-\s*-\s*/g, ' + ')
   const terms = []
   let termStart = 0
   let parentheses = 0
@@ -43,8 +45,8 @@ function equationToLatex(equation, featureNames) {
     return latex.replace(/(\\mathrm\{[^}]+\})(?=\\mathrm\{)/g, '$1\\,')
   }
   const rows = []
-  for (let index = 0; index < terms.length; index += 3) {
-    const rowTerms = terms.slice(index, index + 3).map(termToLatex).join(' ')
+  for (let index = 0; index < terms.length; index += 2) {
+    const rowTerms = terms.slice(index, index + 2).map(termToLatex).join(' ')
     rows.push(index === 0
       ? `\\frac{d\\mathrm{${escapeName(lhsName)}}}{dt} &= ${rowTerms}`
       : `&\\quad ${rowTerms}`)
