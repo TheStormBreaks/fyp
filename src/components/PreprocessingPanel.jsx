@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useState, useMemo } from 'react'
 import { Filter, ArrowRight, Info, ChevronDown, ChevronUp } from 'lucide-react'
 import * as d3 from 'd3'
 import { SINDy, normalizeData } from '../algorithms/sindy'
+import MathExpression from './MathExpression'
 
 // Dynamic color scale generator
 function generateColors(n) {
@@ -24,6 +25,14 @@ function formatNumber(value) {
   return Number(value).toPrecision(5)
 }
 
+function formatLatexNumber(value) {
+  const formatted = formatNumber(value)
+  const scientific = formatted.match(/^(-?\d+(?:\.\d+)?)e([+-]?\d+)$/i)
+  return scientific
+    ? `${scientific[1]}\\times 10^{${Number(scientific[2])}}`
+    : formatted
+}
+
 function computeDerivatives(data, featureNames, timeColumn, method) {
   const t = data.map(row => row[timeColumn])
   const X = data.map(row => featureNames.map(feature => row[feature]))
@@ -37,7 +46,8 @@ function computeDerivatives(data, featureNames, timeColumn, method) {
 }
 
 function derivativeSubstitution(method, rowIndex, featureIndex, X, t, derivative) {
-  const value = index => formatNumber(X[index][featureIndex])
+  const value = index => formatLatexNumber(X[index][featureIndex])
+  const result = formatLatexNumber(derivative)
   const last = X.length - 1
 
   if (method === 'savgol' && rowIndex >= 2 && rowIndex < last - 1) {
@@ -50,44 +60,66 @@ function derivativeSubstitution(method, rowIndex, featureIndex, X, t, derivative
     )
     if (uniform) {
       const terms = [
-        `-0.2×${value(rowIndex - 2)}`,
-        `-0.1×${value(rowIndex - 1)}`,
-        `+0.1×${value(rowIndex + 1)}`,
-        `+0.2×${value(rowIndex + 2)}`
+        `-0.2\\left(${value(rowIndex - 2)}\\right)`,
+        `-0.1\\left(${value(rowIndex - 1)}\\right)`,
+        `+0.1\\left(${value(rowIndex + 1)}\\right)`,
+        `+0.2\\left(${value(rowIndex + 2)}\\right)`
       ]
-      return `(${terms.join(' ')}) / ${formatNumber(step)} = ${formatNumber(derivative)}`
+      return `\\frac{${terms.join(' ')}}{${formatLatexNumber(step)}}=${result}`
     }
   }
 
   const left = rowIndex === 0 ? 0 : rowIndex - 1
   const right = rowIndex === last ? last : rowIndex + 1
-  return `(${value(right)} − ${value(left)}) / (${formatNumber(t[right])} − ${formatNumber(t[left])}) = ${formatNumber(derivative)}`
+  return `\\frac{${value(right)}-\\left(${value(left)}\\right)}{${formatLatexNumber(t[right])}-${formatLatexNumber(t[left])}}=${result}`
 }
 
 function librarySubstitution(term, values) {
-  const value = index => formatNumber(values[index])
+  const value = index => formatLatexNumber(values[index])
   if (term === 'constant') return '1'
 
   const interaction = term.match(/^x(\d+)\*(sin|cos)\(x(\d+)\)$/)
   if (interaction) {
-    return `${value(Number(interaction[1]))} × ${interaction[2]}(${value(Number(interaction[3]))})`
+    return `${value(Number(interaction[1]))}\\cdot\\${interaction[2]}\\left(${value(Number(interaction[3]))}\\right)`
   }
 
   const trigonometric = term.match(/^(sin|cos)\(x(\d+)\)$/)
   if (trigonometric) {
-    return `${trigonometric[1]}(${value(Number(trigonometric[2]))})`
+    return `\\${trigonometric[1]}\\left(${value(Number(trigonometric[2]))}\\right)`
   }
 
   if (/^\d+(,\d+)+$/.test(term)) {
-    return term.split(',').map(index => value(Number(index))).join(' × ')
+    return term.split(',').map(index => value(Number(index))).join('\\cdot ')
   }
 
   const linear = term.match(/^x(\d+)$/)
   return linear ? value(Number(linear[1])) : term
 }
 
+function libraryTermToLatex(term) {
+  if (term === 'constant') return '1'
+
+  const interaction = term.match(/^x(\d+)\*(sin|cos)\(x(\d+)\)$/)
+  if (interaction) {
+    return `x_{${Number(interaction[1]) + 1}}\\,\\${interaction[2]}\\left(x_{${Number(interaction[3]) + 1}}\\right)`
+  }
+
+  const trigonometric = term.match(/^(sin|cos)\(x(\d+)\)$/)
+  if (trigonometric) {
+    return `\\${trigonometric[1]}\\left(x_{${Number(trigonometric[2]) + 1}}\\right)`
+  }
+
+  if (/^\d+(,\d+)+$/.test(term)) {
+    return term.split(',').map(index => `x_{${Number(index) + 1}}`).join('')
+  }
+
+  const linear = term.match(/^x(\d+)$/)
+  return linear ? `x_{${Number(linear[1]) + 1}}` : '1'
+}
+
 function PreprocessingPanel({ data, results, active, loading, featureNames, timeColumn, config, onConfigChange }) {
   const chartRef = useRef(null)
+  const zoomRef = useRef(null)
   const [showNormalized, setShowNormalized] = useState(false)
   const [selectedFeature, setSelectedFeature] = useState(featureNames[0] || null)
   const [walkthroughIndex, setWalkthroughIndex] = useState(2)
@@ -96,7 +128,7 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
   const [showPipeline, setShowPipeline] = useState(true)
   const derivativeMethod = config?.derivativeMethod || 'savgol'
 
-  const walkthrough = useMemo(() => {
+  const trainingData = useMemo(() => {
     if (!data?.length || !featureNames.length || !timeColumn) return null
 
     const nTrain = Math.min(data.length, Math.max(6, Math.floor(data.length * 0.70)))
@@ -110,8 +142,6 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
     const trainingTimes = trainingRows.map(row => row[timeColumn])
     const model = new SINDy({ ...config, derivativeMethod })
     const derivativeMatrix = model.computeDerivatives(modelX, trainingTimes, derivativeMethod)
-    const sampleIndex = Math.min(Math.max(0, walkthroughIndex), trainingRows.length - 1)
-    const library = model.buildLibrary([modelX[sampleIndex]])
 
     return {
       nTrain,
@@ -123,11 +153,22 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
       normalizeEnabled,
       modelX,
       trainingTimes,
-      derivativeMatrix,
+      derivativeMatrix
+    }
+  }, [data, featureNames, timeColumn, config, derivativeMethod])
+
+  const walkthrough = useMemo(() => {
+    if (!trainingData) return null
+    const sampleIndex = Math.min(Math.max(0, walkthroughIndex), trainingData.trainingRows.length - 1)
+    const model = new SINDy({ ...config, derivativeMethod })
+    const library = model.buildLibrary([trainingData.modelX[sampleIndex]])
+
+    return {
+      ...trainingData,
       sampleIndex,
       library
     }
-  }, [data, featureNames, timeColumn, config, derivativeMethod, walkthroughIndex])
+  }, [trainingData, config, derivativeMethod, walkthroughIndex])
 
   // Initialize selected feature
   useEffect(() => {
@@ -154,13 +195,29 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
 
     if (width <= 0) return
 
-    const svg = d3.select(container)
+    const rootSvg = d3.select(container)
       .append('svg')
       .attr('width', '100%')
       .attr('height', '100%')
       .attr('viewBox', `0 0 ${width + margin.left + margin.right} ${height + margin.top + margin.bottom}`)
-      .append('g')
+      .attr('role', 'img')
+      .attr('aria-label', 'Interactive time-series chart. Scroll to zoom and drag to pan.')
+
+    rootSvg.append('defs')
+      .append('clipPath')
+      .attr('id', 'preprocessing-chart-clip')
+      .append('rect')
+      .attr('width', width)
+      .attr('height', height)
+
+    const svg = rootSvg.append('g')
       .attr('transform', `translate(${margin.left},${margin.top})`)
+    const plotArea = svg.append('g').attr('clip-path', 'url(#preprocessing-chart-clip)')
+    plotArea.append('rect')
+      .attr('width', width)
+      .attr('height', height)
+      .attr('fill', 'transparent')
+      .style('pointer-events', 'all')
 
     const { t, derivatives } = computeDerivatives(data, featureNames, timeColumn, derivativeMethod)
 
@@ -202,26 +259,12 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
       .domain(d3.extent(yDeriv.filter(v => isFinite(v))))
       .nice().range([height, 0])
 
-    // Grid
-    svg.append('g')
-      .call(d3.axisLeft(y1).tickSize(-width).tickFormat(''))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-
-    // Axes
-    svg.append('g')
+    const gridGroup = plotArea.append('g')
+    const xAxisGroup = svg.append('g')
       .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x).ticks(8))
-      .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-
-    svg.append('g')
-      .call(d3.axisLeft(y1).ticks(5))
-      .selectAll('text').attr('fill', mainColor).style('font-size', '11px')
-
-    // Secondary axis
-    const y2Axis = svg.append('g')
+    const yAxisGroup = svg.append('g')
+    const y2AxisGroup = svg.append('g')
       .attr('transform', `translate(${width},0)`)
-      .call(d3.axisRight(y2).ticks(5))
-      .selectAll('text').attr('fill', derivColor).style('font-size', '11px')
 
     // Axis labels
     svg.append('text')
@@ -242,29 +285,54 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
       .style('font-size', '12px').text(y2Label)
 
     // Plot lines
+    let activeX = x
+    let activeY1 = y1
+    let activeY2 = y2
     const lineOriginal = d3.line()
-      .x((d, i) => x(t[i]))
-      .y(d => y1(d))
+      .x((d, i) => activeX(t[i]))
+      .y(d => activeY1(d))
       .curve(d3.curveMonotoneX)
       .defined(d => isFinite(d))
 
     const lineDeriv = d3.line()
-      .x((d, i) => x(t[i]))
-      .y(d => y2(d))
+      .x((d, i) => activeX(t[i]))
+      .y(d => activeY2(d))
       .curve(d3.curveMonotoneX)
       .defined(d => isFinite(d))
 
-    // Original signal (dashed)
-    svg.append('path')
+    const originalPath = plotArea.append('path')
       .datum(yOriginal)
       .attr('fill', 'none').attr('stroke', mainColor).attr('stroke-width', 2)
-      .attr('stroke-dasharray', '4,2').attr('d', lineOriginal)
+      .attr('stroke-dasharray', '4,2')
 
-    // Derivative (solid)
-    svg.append('path')
+    const derivativePath = plotArea.append('path')
       .datum(yDeriv)
       .attr('fill', 'none').attr('stroke', derivColor).attr('stroke-width', 2.5)
-      .attr('d', lineDeriv)
+
+    const drawZoomedChart = transform => {
+      activeX = transform.rescaleX(x)
+      activeY1 = transform.rescaleY(y1)
+      activeY2 = transform.rescaleY(y2)
+      xAxisGroup.call(d3.axisBottom(activeX).ticks(8))
+        .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
+      yAxisGroup.call(d3.axisLeft(activeY1).ticks(5))
+        .selectAll('text').attr('fill', mainColor).style('font-size', '11px')
+      y2AxisGroup.call(d3.axisRight(activeY2).ticks(5))
+        .selectAll('text').attr('fill', derivColor).style('font-size', '11px')
+      gridGroup.call(d3.axisLeft(activeY1).tickSize(-width).tickFormat(''))
+        .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
+      originalPath.attr('d', lineOriginal)
+      derivativePath.attr('d', lineDeriv)
+    }
+
+    const zoomBehavior = d3.zoom()
+      .scaleExtent([1, 50])
+      .extent([[0, 0], [width, height]])
+      .translateExtent([[0, 0], [width, height]])
+      .on('zoom', event => drawZoomedChart(event.transform))
+    plotArea.call(zoomBehavior).style('cursor', 'grab')
+    drawZoomedChart(d3.zoomIdentity)
+    zoomRef.current = { selection: plotArea, behavior: zoomBehavior }
 
     // Legend
     const legendData = [
@@ -289,6 +357,13 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
       .text(`Numerical Derivatives (${derivativeMethod.toUpperCase()}) - ${selectedFeature}`)
   }
 
+  const resetZoom = () => {
+    const zoom = zoomRef.current
+    if (zoom) {
+      zoom.selection.call(zoom.behavior.transform, d3.zoomIdentity)
+    }
+  }
+
   if (!active) return null
 
   const colors = generateColors(featureNames.length)
@@ -310,10 +385,10 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
     value: walkthrough.library.termValues[index][0]
   })) || []
   const derivativeMethodFormula = derivativeMethod === 'savgol'
-    ? 'Uniform interior points: żᵢ ≈ (−0.2zᵢ₋₂ − 0.1zᵢ₋₁ + 0.1zᵢ₊₁ + 0.2zᵢ₊₂) / Δt. Edges or uneven time steps use finite differences.'
+    ? String.raw`\dot{z}_i \approx \frac{-0.2z_{i-2}-0.1z_{i-1}+0.1z_{i+1}+0.2z_{i+2}}{\Delta t},\quad\text{uniform interior samples}`
     : derivativeMethod === 'spline'
-      ? 'This implementation currently uses finite differences as the spline fallback.'
-      : 'Interior points: żᵢ ≈ (zᵢ₊₁ − zᵢ₋₁) / (tᵢ₊₁ − tᵢ₋₁); endpoints use one-sided differences.'
+      ? String.raw`\dot{z}_i \approx \frac{z_{i+1}-z_{i-1}}{t_{i+1}-t_{i-1}},\quad\text{finite-difference fallback}`
+      : String.raw`\dot{z}_i \approx \frac{z_{i+1}-z_{i-1}}{t_{i+1}-t_{i-1}}`
 
   return (
     <div className="panel active" role="tabpanel" aria-label="Preprocessing">
@@ -361,7 +436,11 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
           </label>
         </div>
 
-        <div className="chart-container" style={{height: '350px', position: 'relative'}}>
+        <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem'}}>
+          <span style={{fontSize: '0.8rem', color: 'var(--fg-muted)'}}>Scroll to zoom · drag to pan both axes</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={resetZoom}>Reset view</button>
+        </div>
+        <div className="chart-container" style={{height: '350px', position: 'relative', overflow: 'hidden'}}>
           <div ref={chartRef} style={{width: '100%', height: '100%'}} />
         </div>
       </div>
@@ -383,7 +462,10 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
           {showMethods && (
             <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '1.8'}}>
               <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.5rem'}}>Finite Differences</h4>
-              <p>Simple central difference: f'(t) ≈ (f(t+h) - f(t-h)) / 2h</p>
+              <MathExpression
+                displayMode
+                latex={String.raw`\dot{f}(t_i)\approx\frac{f(t_{i+1})-f(t_{i-1})}{t_{i+1}-t_{i-1}}`}
+              />
               <p style={{marginTop: '0.5rem'}}><strong>Pros:</strong> Fast, simple</p>
               <p><strong>Cons:</strong> Amplifies noise, poor at boundaries</p>
 
@@ -420,7 +502,8 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
                 <li>Large terms dominate the regression</li>
                 <li>Thresholding becomes scale-dependent</li>
               </ul>
-              <p style={{marginTop: '0.5rem'}}>Normalization (z-score): x' = (x - μ) / σ</p>
+              <p style={{marginTop: '0.5rem'}}>Normalization (z-score):</p>
+              <MathExpression displayMode latex={String.raw`z=\frac{x-\mu_{\mathrm{train}}}{\sigma_{\mathrm{train}}}`} />
               <p>Makes all library terms comparable, improves numerical stability of STLSQ.</p>
             </div>
           )}
@@ -470,7 +553,9 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
             <div className="card-title">Worked example from your data</div>
           </div>
           <p style={{color: 'var(--fg-secondary)', marginBottom: '1rem'}}>
-            This uses a row from the training split. Training statistics are used to select the equation; after selection, the final model is refit on Train + Validation before testing.
+            This uses a row from the training split. {walkthrough.normalizeEnabled
+              ? 'Training-only statistics define the z-scores used to select the equation.'
+              : 'Raw state values are used because z-score normalization is disabled.'} After selection, the final model is refit on Train + Validation before testing.
           </p>
           <label style={{display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1rem'}}>
             <span>Training row</span>
@@ -487,11 +572,15 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
 
           <div style={{marginBottom: '0.75rem'}}>
             <strong>State transformation:</strong>{' '}
-            <code>{walkthrough.normalizeEnabled ? 'zⱼ = (xⱼ − μⱼ,train) / σⱼ,train' : 'zⱼ = xⱼ (normalization disabled)'}</code>
+            <MathExpression
+              latex={walkthrough.normalizeEnabled
+                ? String.raw`z_j=\frac{x_j-\mu_{j,\mathrm{train}}}{\sigma_{j,\mathrm{train}}}`
+                : String.raw`z_j=x_j\quad(\text{normalization disabled})`}
+            />
           </div>
-          <p style={{fontFamily: 'monospace', fontSize: '0.85rem', overflowWrap: 'anywhere', marginBottom: '0.75rem'}}>
-            {derivativeMethodFormula}
-          </p>
+          <div style={{overflowX: 'auto', marginBottom: '0.75rem'}}>
+            <MathExpression latex={derivativeMethodFormula} displayMode />
+          </div>
           <div className="table-container" style={{overflowX: 'auto', marginBottom: '1.25rem'}}>
             <table className="table">
               <thead>
@@ -518,19 +607,21 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
                       <td>{walkthrough.normalizeEnabled ? formatNumber(mean) : '—'}</td>
                       <td>{walkthrough.normalizeEnabled ? formatNumber(std) : '—'}</td>
                       <td>
-                        {walkthrough.normalizeEnabled
-                          ? `(${formatNumber(rawValue)} − ${formatNumber(mean)}) / ${formatNumber(std)} = ${formatNumber(modelValue)}`
-                          : formatNumber(modelValue)}
+                        <MathExpression
+                          latex={walkthrough.normalizeEnabled
+                            ? `z_{${featureIndex + 1}}=\\frac{${formatLatexNumber(rawValue)}-(${formatLatexNumber(mean)})}{${formatLatexNumber(std)}}=${formatLatexNumber(modelValue)}`
+                            : `z_{${featureIndex + 1}}=${formatLatexNumber(modelValue)}`}
+                        />
                       </td>
-                      <td style={{fontFamily: 'monospace', fontSize: '0.8rem', minWidth: '280px', whiteSpace: 'normal'}}>
-                        {derivativeSubstitution(
+                      <td style={{minWidth: '280px', whiteSpace: 'normal'}}>
+                        <MathExpression latex={derivativeSubstitution(
                           derivativeMethod,
                           sampleIndex,
                           featureIndex,
                           walkthrough.modelX,
                           walkthrough.trainingTimes,
                           derivative
-                        )}
+                        )} />
                       </td>
                     </tr>
                   )
@@ -554,8 +645,8 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
               <tbody>
                 {libraryRows.map(row => (
                   <tr key={row.term}>
-                    <td><code>{row.term}</code></td>
-                    <td><code>{row.substitution}</code></td>
+                    <td><MathExpression latex={libraryTermToLatex(row.term)} /></td>
+                    <td><MathExpression latex={row.substitution} /></td>
                     <td>{formatNumber(row.value)}</td>
                   </tr>
                 ))}

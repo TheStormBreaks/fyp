@@ -739,7 +739,14 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
   const thresholdResults = [];
 
   for (const [thresholdIndex, threshold] of thresholds.entries()) {
-    onProgress(`Testing STLSQ threshold ${thresholdIndex + 1} of ${thresholds.length}`);
+    const thresholdLog = {
+      kind: 'threshold',
+      index: thresholdIndex + 1,
+      total: thresholds.length,
+      threshold,
+      stage: `Testing STLSQ threshold λ=${threshold.toPrecision(4)} (${thresholdIndex + 1}/${thresholds.length})`
+    };
+    onProgress({ ...thresholdLog, status: 'testing' });
     await new Promise(resolve => setTimeout(resolve, 0));
     const candidate = new SINDy({ ...cfg, threshold });
     candidate.fit(XTrainNorm, tTrain);
@@ -749,6 +756,13 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
     );
     const metrics = computePredictionMetrics(XValidation, XValidationPred);
     thresholdResults.push({ threshold, rmse: metrics.overall.RMSE, r2: metrics.overall.R2 });
+    onProgress({
+      ...thresholdLog,
+      stage: `Completed STLSQ threshold λ=${threshold.toPrecision(4)} (${thresholdIndex + 1}/${thresholds.length})`,
+      status: 'complete',
+      rmse: metrics.overall.RMSE,
+      r2: metrics.overall.R2
+    });
     if (metrics.overall.RMSE < selectedValidationRMSE) {
       selectedValidationRMSE = metrics.overall.RMSE;
       selectedThreshold = threshold;

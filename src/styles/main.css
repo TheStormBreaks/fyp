@@ -378,6 +378,17 @@ code, pre {
   overflow-x: auto;
 }
 
+.library-table-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-secondary);
+}
+
+.math-expression-display {
+  overflow-x: auto;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;

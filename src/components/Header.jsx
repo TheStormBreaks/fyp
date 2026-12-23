@@ -8,6 +8,7 @@ function Header({
   setShowConfig,
   loading,
   processingStage,
+  thresholdLog = [],
   dataSource,
   selectedBuiltin,
   builtinDatasets,
@@ -17,6 +18,7 @@ function Header({
   onClearUpload
 }) {
   const fileInputRef = React.useRef(null)
+  const completedThresholds = thresholdLog.filter(entry => entry.status === 'complete').length
 
   const handleFileSelect = event => {
     const file = event.target.files?.[0]
@@ -102,6 +104,23 @@ function Header({
             <span>{processingStage || 'Processing dataset'}</span>
           </div>
         )}
+        {thresholdLog.length > 0 && (
+          <details className="threshold-log" open={loading}>
+            <summary>
+              STLSQ validation thresholds ({completedThresholds}/{thresholdLog.length} complete)
+            </summary>
+            <ol style={{maxHeight: '180px', overflowY: 'auto', paddingLeft: '1.5rem', margin: '0.5rem 0', fontFamily: 'monospace', fontSize: '0.8rem'}}>
+              {thresholdLog.map(entry => (
+                <li key={entry.index}>
+                  <strong>λ = {entry.threshold.toPrecision(4)}</strong>
+                  {entry.status === 'complete'
+                    ? ` · validation RMSE ${Number.isFinite(entry.rmse) ? entry.rmse.toPrecision(4) : 'N/A'} · R² ${Number.isFinite(entry.r2) ? entry.r2.toPrecision(4) : 'N/A'}`
+                    : ' · testing…'}
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
       </div>
 
       {showConfig && (
@@ -151,6 +170,14 @@ function Header({
                 value={config.maxIter}
                 onChange={event => onConfigChange('maxIter', Number(event.target.value))}
               />
+            </label>
+            <label className="label" style={{display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
+              <input
+                type="checkbox"
+                checked={config.normalizeData}
+                onChange={event => onConfigChange('normalizeData', event.target.checked)}
+              />
+              Normalize states using training z-scores
             </label>
           </div>
         </div>

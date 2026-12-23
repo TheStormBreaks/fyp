@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react'
 import { Search, ChevronDown, ChevronUp, Filter, Info } from 'lucide-react'
 import * as d3 from 'd3'
+import MathExpression from './MathExpression'
 
 // Build library for N features (client-side for visualization)
 function buildLibrary(X, polyOrder, includeTrig = true, includeInteraction = true) {
@@ -82,8 +83,30 @@ const getTermOrder = (term) => {
   return term.split('').filter(c => c === 'x').length
 }
 
+function termToLatex(term) {
+  if (term === 'constant') return '1'
+
+  const interaction = term.match(/^x(\d+)\*(sin|cos)\(x(\d+)\)$/)
+  if (interaction) {
+    return `x_{${Number(interaction[1]) + 1}}\\,\\${interaction[2]}\\left(x_{${Number(interaction[3]) + 1}}\\right)`
+  }
+
+  const trigonometric = term.match(/^(sin|cos)\(x(\d+)\)$/)
+  if (trigonometric) {
+    return `\\${trigonometric[1]}\\left(x_{${Number(trigonometric[2]) + 1}}\\right)`
+  }
+
+  if (/^\d+(,\d+)+$/.test(term)) {
+    return term.split(',').map(index => `x_{${Number(index) + 1}}`).join('')
+  }
+
+  const linear = term.match(/^x(\d+)$/)
+  return linear ? `x_{${Number(linear[1]) + 1}}` : '1'
+}
+
 function LibraryPanel({ data, results, config, active, loading, featureNames, timeColumn }) {
   const chartRef = useRef(null)
+  const zoomRef = useRef(null)
   const [filterTerm, setFilterTerm] = useState('')
   const [selectedOrder, setSelectedOrder] = useState('all')
   const [expandedTerms, setExpandedTerms] = useState(new Set())
@@ -108,6 +131,10 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
   useEffect(() => {
     if (!active || !data || !chartRef.current || X.length === 0) return
     renderLibraryMatrix()
+    return () => {
+      d3.select('body').selectAll('.library-chart-tooltip').remove()
+      zoomRef.current = null
+    }
   }, [active, data, config?.polyOrder, filterTerm, selectedOrder, featureNames, timeColumn, coefficients])
 
   const renderLibraryMatrix = () => {
@@ -115,30 +142,12 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
     if (!container) return
 
     d3.select(container).selectAll('*').remove()
+    d3.select('body').selectAll('.library-chart-tooltip').remove()
 
     if (nEquations === 0) return
 
     const margin = { top: 40, right: 150, bottom: 60, left: 200 }
     const cellSize = 18
-    const width = Math.max(600, termNames.length * cellSize + margin.left + margin.right)
-    const height = Math.max(400, terms.length * cellSize + margin.top + margin.bottom)
-
-    const svg = d3.select(container)
-      .append('svg')
-      .attr('width', '100%')
-      .attr('height', '100%')
-      .attr('viewBox', `0 0 ${width} ${height}`)
-      .append('g')
-      .attr('transform', `translate(${margin.left},${margin.top})`)
-
-    // Color scale for coefficient magnitude
-    const allCoefs = coefficients.flat().map(Math.abs)
-    const maxCoef = d3.max(allCoefs) || 1
-    const colorScale = d3.scaleSequential()
-      .domain([0, maxCoef])
-      .interpolator(d3.interpolateViridis)
-
-    // Filter terms
     const filteredIndices = terms
       .map((_, i) => i)
       .filter(i => {
@@ -151,6 +160,42 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
           order === parseInt(selectedOrder)
         return matchesFilter && matchesOrder
       })
+    const width = Math.max(600, nEquations * cellSize * 2 + margin.left + margin.right)
+    const height = Math.max(400, filteredIndices.length * cellSize + margin.top + margin.bottom)
+    const viewportWidth = Math.max(320, container.clientWidth || 900)
+    const viewportHeight = Math.max(320, container.clientHeight || 500)
+
+    const rootSvg = d3.select(container)
+      .append('svg')
+      .attr('width', '100%')
+      .attr('height', '100%')
+      .attr('viewBox', `0 0 ${viewportWidth} ${viewportHeight}`)
+      .attr('role', 'img')
+      .attr('aria-label', 'Interactive coefficient heatmap. Scroll to zoom and drag to pan.')
+
+    rootSvg.append('rect')
+      .attr('width', viewportWidth)
+      .attr('height', viewportHeight)
+      .attr('fill', 'transparent')
+      .style('pointer-events', 'all')
+
+    const zoomLayer = rootSvg.append('g')
+    const svg = zoomLayer.append('g')
+      .attr('transform', `translate(${margin.left},${margin.top})`)
+
+    const zoomBehavior = d3.zoom()
+      .scaleExtent([0.3, 12])
+      .extent([[0, 0], [viewportWidth, viewportHeight]])
+      .translateExtent([[0, 0], [width, height]])
+      .on('zoom', event => zoomLayer.attr('transform', event.transform))
+    rootSvg.call(zoomBehavior)
+    zoomRef.current = { selection: rootSvg, behavior: zoomBehavior }
+
+    const allCoefs = coefficients.flat().map(Math.abs)
+    const maxCoef = d3.max(allCoefs) || 1
+    const colorScale = d3.scaleSequential()
+      .domain([0, maxCoef])
+      .interpolator(d3.interpolateViridis)
 
     // Y scale
     const y = d3.scaleBand()
@@ -283,7 +328,7 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
 
     // Tooltip
     const tooltip = d3.select('body').append('div')
-      .attr('class', 'chart-tooltip')
+      .attr('class', 'chart-tooltip library-chart-tooltip')
       .style('opacity', 0)
       .style('position', 'absolute')
       .style('background', 'var(--bg-secondary)')
@@ -310,6 +355,13 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
 
     function hideTooltip() {
       tooltip.style('opacity', 0)
+    }
+  }
+
+  const resetZoom = () => {
+    const zoom = zoomRef.current
+    if (zoom) {
+      zoom.selection.call(zoom.behavior.transform, d3.zoomIdentity)
     }
   }
 
@@ -362,7 +414,11 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
           </div>
         </div>
 
-        <div className="chart-container" style={{height: '500px', position: 'relative', minHeight: '400px'}}>
+        <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem'}}>
+          <span style={{fontSize: '0.8rem', color: 'var(--fg-muted)'}}>Scroll to zoom · drag to pan</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={resetZoom}>Reset view</button>
+        </div>
+        <div className="chart-container" style={{height: '500px', position: 'relative', minHeight: '400px', overflow: 'hidden'}}>
           <div ref={chartRef} style={{width: '100%', height: '100%'}} />
         </div>
       </div>
@@ -375,7 +431,7 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
             Candidate Function Library Details
           </div>
         </div>
-        <div className="table-container" style={{maxHeight: '300px'}}>
+        <div className="table-container library-table-scroll" style={{maxHeight: '420px', overflow: 'auto'}}>
           <table className="table">
             <thead>
               <tr>
@@ -413,7 +469,7 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
                   <tr key={i} style={{opacity: isActive ? 1 : 0.6}}>
                     <td><code>{i}</code></td>
                     <td><code>{term}</code></td>
-                    <td><code>{termNames[i]}</code></td>
+                    <td><MathExpression latex={termToLatex(term)} /></td>
                     <td><span className="badge badge-neutral">{order}</span></td>
                     <td><span className="badge badge-primary">{type}</span></td>
                     {featureNames.map((f, eqIdx) => {
@@ -446,10 +502,14 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
           </div>
         </div>
         <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '1.8'}}>
-          <p>The SINDy library Θ(x) constructs candidate functions from the state variables x = [x₁, x₂, ..., xₙ]:</p>
+          <p>The SINDy library constructs candidate functions from the state vector:</p>
+          <MathExpression displayMode latex={String.raw`\mathbf{x}=[x_1,x_2,\ldots,x_n]`} />
 
-          <div className="equation-block" style={{margin: '1rem 0', fontSize: '0.85rem'}}>
-            Θ(x) = [ 1, x₁, x₂, ..., xₙ, x₁², x₁x₂, ..., xₙ², ..., x₁ᵖ, ..., sin(x₁), cos(x₁), ..., sin(xₙ), cos(xₙ), ..., x₁sin(x₂), x₁cos(x₂), ... ]
+          <div className="equation-block" style={{margin: '1rem 0', fontSize: '0.95rem', overflowX: 'auto'}}>
+            <MathExpression
+              displayMode
+              latex={String.raw`\Theta(\mathbf{x})=\left[1,x_1,\ldots,x_n,x_1^2,x_1x_2,\ldots,x_n^2,\ldots,x_1^p,\sin(x_1),\cos(x_1),\ldots,\sin(x_n),\cos(x_n),x_1\sin(x_2),x_1\cos(x_2),\ldots\right]`}
+            />
           </div>
 
           <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>Term Categories:</h4>
@@ -463,10 +523,10 @@ function LibraryPanel({ data, results, config, active, loading, featureNames, ti
           <p style={{marginTop: '0.5rem'}}>Total for poly_order={config?.polyOrder || 3}, n={nEquations}: <strong>{terms.length} candidate terms</strong></p>
 
           <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>The SINDy Ansatz:</h4>
-          <div className="equation-block" style={{margin: '1rem 0'}}>
-            dx/dt = f(x) = Θ(x) · Ξ
+          <div className="equation-block" style={{margin: '1rem 0', overflowX: 'auto'}}>
+            <MathExpression displayMode latex={String.raw`\dot{\mathbf{x}}=f(\mathbf{x})=\Theta(\mathbf{x})\,\mathbf{\Xi}`} />
           </div>
-          <p>Where Ξ is a <strong>sparse</strong> coefficient matrix of size (n_terms × n_features). The sparsity-promoting regression (STLSQ) discovers which terms are truly active in the dynamics for each equation.</p>
+          <p>Here, <MathExpression latex={String.raw`\mathbf{\Xi}`} /> is a sparse coefficient matrix of size (number of terms × number of states). STLSQ discovers which terms are active in each governing equation.</p>
         </div>
       </div>
     </div>

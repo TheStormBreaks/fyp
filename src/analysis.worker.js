@@ -50,7 +50,11 @@ self.onmessage = async ({ data: request }) => {
       featureNames,
       request.config,
       timeColumn,
-      stage => self.postMessage({ type: 'progress', stage })
+      progress => self.postMessage(
+        typeof progress === 'string'
+          ? { type: 'progress', stage: progress }
+          : { type: 'progress', ...progress }
+      )
     );
     self.postMessage({
       type: 'complete',

@@ -31,6 +31,7 @@ function App() {
   const [dataMetadata, setDataMetadata] = useState(null)
   const [loading, setLoading] = useState(false)
   const [processingStage, setProcessingStage] = useState('')
+  const [thresholdLog, setThresholdLog] = useState([])
   const [error, setError] = useState(null)
   const [showConfig, setShowConfig] = useState(false)
   const [builtinDatasets, setBuiltinDatasets] = useState([])
@@ -56,6 +57,7 @@ function App() {
     setLoading(true)
     setError(null)
     setProcessingStage('Starting analysis')
+    setThresholdLog([])
     if (workerRef.current) workerRef.current.terminate()
 
     return new Promise(resolve => {
@@ -65,6 +67,15 @@ function App() {
         const message = event.data
         if (message.type === 'progress') {
           setProcessingStage(message.stage)
+          if (message.kind === 'threshold') {
+            setThresholdLog(current => {
+              const existingIndex = current.findIndex(entry => entry.index === message.index)
+              if (existingIndex < 0) return [...current, message]
+              const updated = [...current]
+              updated[existingIndex] = { ...updated[existingIndex], ...message }
+              return updated
+            })
+          }
         } else if (message.type === 'complete') {
           setData(message.dataset)
           setTimeColumn(message.timeColumn)
@@ -204,6 +215,7 @@ function App() {
         setShowConfig={setShowConfig}
         loading={loading}
         processingStage={processingStage}
+        thresholdLog={thresholdLog}
         dataSource={dataSource}
         selectedBuiltin={selectedBuiltin}
         builtinDatasets={builtinDatasets}
