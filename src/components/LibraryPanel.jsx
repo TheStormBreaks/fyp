@@ -1,94 +1,114 @@
-import React, { useRef, useEffect, useState } from 'react'
-import { Search, ChevronDown, ChevronUp, Filter, X, Check, Minus, Plus, Info } from 'lucide-react'
+import React, { useRef, useEffect, useState, useMemo } from 'react'
+import { Search, ChevronDown, ChevronUp, Filter, Info } from 'lucide-react'
 import * as d3 from 'd3'
 
-function LibraryPanel({ data, results, config, active, loading }) {
+// Build library for N features (client-side for visualization)
+function buildLibrary(X, polyOrder, includeTrig = true, includeInteraction = true) {
+  if (!X || X.length === 0 || !X[0]) {
+    return { terms: [], termNames: [], termValues: [] }
+  }
+  const n = X.length
+  const d = X[0].length
+  const terms = []
+  const termNames = []
+  const termValues = []
+
+  // Constant
+  terms.push('constant')
+  termNames.push('1')
+  termValues.push(new Array(n).fill(1))
+
+  // Linear
+  for (let i = 0; i < d; i++) {
+    terms.push(`x${i}`)
+    termNames.push(`x${i+1}`)
+    termValues.push(X.map(row => row[i]))
+  }
+
+  // Polynomial
+  for (let order = 2; order <= polyOrder; order++) {
+    const generateCombos = (start, remaining, current) => {
+      if (remaining === 0) {
+        const name = current.map(idx => `x${idx+1}`).join('')
+        const vals = X.map(row => current.reduce((prod, idx) => prod * row[idx], 1))
+        terms.push(current.join(','))
+        termNames.push(name)
+        termValues.push(vals)
+        return
+      }
+      for (let i = start; i < d; i++) {
+        generateCombos(i, remaining - 1, [...current, i])
+      }
+    }
+    generateCombos(0, order, [])
+  }
+
+  // Trigonometric
+  if (includeTrig) {
+    for (let i = 0; i < d; i++) {
+      terms.push(`sin(x${i})`)
+      termNames.push(`sin(x${i+1})`)
+      termValues.push(X.map(row => Math.sin(row[i])))
+      terms.push(`cos(x${i})`)
+      termNames.push(`cos(x${i+1})`)
+      termValues.push(X.map(row => Math.cos(row[i])))
+    }
+  }
+
+  // Interactions
+  if (includeInteraction && d >= 2) {
+    for (let i = 0; i < d; i++) {
+      for (let j = 0; j < d; j++) {
+        if (i !== j) {
+          terms.push(`x${i}*sin(x${j})`)
+          termNames.push(`x${i+1}·sin(x${j+1})`)
+          termValues.push(X.map(row => row[i] * Math.sin(row[j])))
+          terms.push(`x${i}*cos(x${j})`)
+          termNames.push(`x${i+1}·cos(x${j+1})`)
+          termValues.push(X.map(row => row[i] * Math.cos(row[j])))
+        }
+      }
+    }
+  }
+
+  return { terms, termNames, termValues }
+}
+
+// Get polynomial order from term
+const getTermOrder = (term) => {
+  if (term === 'constant') return 0
+  if (term.startsWith('sin') || term.startsWith('cos')) return 1
+  if (term.includes('*')) return 2
+  return term.split('').filter(c => c === 'x').length
+}
+
+function LibraryPanel({ data, results, config, active, loading, featureNames, timeColumn }) {
   const chartRef = useRef(null)
-  const [expandedTerms, setExpandedTerms] = useState(new Set())
   const [filterTerm, setFilterTerm] = useState('')
   const [selectedOrder, setSelectedOrder] = useState('all')
+  const [expandedTerms, setExpandedTerms] = useState(new Set())
 
-  // Build library on client side for visualization
-  const buildLibrary = (X, polyOrder, includeTrig = true, includeInteraction = true) => {
-    const n = X.length
-    const d = X[0].length
-    const terms = []
-    const termNames = []
-    const termValues = []
+  // Build X matrix from data
+  const X = useMemo(() => {
+    if (!data || !featureNames.length) return []
+    return data.map(d => featureNames.map(f => d[f]))
+  }, [data, featureNames])
 
-    // Constant
-    terms.push('constant')
-    termNames.push('1')
-    termValues.push(new Array(n).fill(1))
+  // Build library
+  const { terms, termNames } = useMemo(
+    () => buildLibrary(X, config?.polyOrder || 3),
+    [X, config?.polyOrder]
+  )
 
-    // Linear
-    for (let i = 0; i < d; i++) {
-      terms.push(`x${i}`)
-      termNames.push(`x${i+1}`)
-      termValues.push(X.map(row => row[i]))
-    }
+  const coefficients = results?.model?.coefficients || []
+  const nEquations = featureNames.length
+  const activeCount = coefficients.flat().filter(c => Math.abs(c) > 1e-10).length
 
-    // Polynomial
-    for (let order = 2; order <= polyOrder; order++) {
-      const generateCombos = (start, remaining, current) => {
-        if (remaining === 0) {
-          const name = current.map(idx => `x${idx+1}`).join('')
-          const vals = X.map(row => current.reduce((prod, idx) => prod * row[idx], 1))
-          terms.push(current.join(','))
-          termNames.push(name)
-          termValues.push(vals)
-          return
-        }
-        for (let i = start; i < d; i++) {
-          generateCombos(i, remaining - 1, [...current, i])
-        }
-      }
-      generateCombos(0, order, [])
-    }
-
-    // Trigonometric
-    if (includeTrig) {
-      for (let i = 0; i < d; i++) {
-        terms.push(`sin(x${i})`)
-        termNames.push(`sin(x${i+1})`)
-        termValues.push(X.map(row => Math.sin(row[i])))
-        terms.push(`cos(x${i})`)
-        termNames.push(`cos(x${i+1})`)
-        termValues.push(X.map(row => Math.cos(row[i])))
-      }
-    }
-
-    // Interactions
-    if (includeInteraction && d >= 2) {
-      for (let i = 0; i < d; i++) {
-        for (let j = 0; j < d; j++) {
-          if (i !== j) {
-            terms.push(`x${i}*sin(x${j})`)
-            termNames.push(`x${i+1}·sin(x${j+1})`)
-            termValues.push(X.map(row => row[i] * Math.sin(row[j])))
-            terms.push(`x${i}*cos(x${j})`)
-            termNames.push(`x${i+1}·cos(x${j+1})`)
-            termValues.push(X.map(row => row[i] * Math.cos(row[j])))
-          }
-        }
-      }
-    }
-
-    return { terms, termNames, termValues }
-  }
-
-  // Get polynomial order from term
-  const getTermOrder = (term) => {
-    if (term === 'constant') return 0
-    if (term.startsWith('sin') || term.startsWith('cos')) return 1
-    if (term.includes('*')) return 2
-    return term.split('').filter(c => c === 'x').length
-  }
-
+  // Render library matrix
   useEffect(() => {
-    if (!active || !data || !chartRef.current) return
+    if (!active || !data || !chartRef.current || X.length === 0) return
     renderLibraryMatrix()
-  }, [active, data, config.polyOrder, filterTerm, selectedOrder])
+  }, [active, data, config?.polyOrder, filterTerm, selectedOrder, featureNames, timeColumn, coefficients])
 
   const renderLibraryMatrix = () => {
     const container = chartRef.current
@@ -96,13 +116,7 @@ function LibraryPanel({ data, results, config, active, loading }) {
 
     d3.select(container).selectAll('*').remove()
 
-    const X = data.map(d => [d.Hare, d.Lynx])
-    const { terms, termNames, termValues } = buildLibrary(X, config.polyOrder)
-
-    // Get coefficients from results
-    const coefficients = results?.model?.coefficients || []
-    const coefHare = coefficients[0] || []
-    const coefLynx = coefficients[1] || []
+    if (nEquations === 0) return
 
     const margin = { top: 40, right: 150, bottom: 60, left: 200 }
     const cellSize = 18
@@ -118,7 +132,8 @@ function LibraryPanel({ data, results, config, active, loading }) {
       .attr('transform', `translate(${margin.left},${margin.top})`)
 
     // Color scale for coefficient magnitude
-    const maxCoef = d3.max([...coefHare, ...coefLynx].map(Math.abs)) || 1
+    const allCoefs = coefficients.flat().map(Math.abs)
+    const maxCoef = d3.max(allCoefs) || 1
     const colorScale = d3.scaleSequential()
       .domain([0, maxCoef])
       .interpolator(d3.interpolateViridis)
@@ -130,7 +145,10 @@ function LibraryPanel({ data, results, config, active, loading }) {
         const name = termNames[i].toLowerCase()
         const order = getTermOrder(terms[i])
         const matchesFilter = name.includes(filterTerm.toLowerCase())
-        const matchesOrder = selectedOrder === 'all' || order === parseInt(selectedOrder)
+        const matchesOrder = selectedOrder === 'all' ||
+          (selectedOrder === 'trig' && (terms[i].startsWith('sin') || terms[i].startsWith('cos'))) ||
+          (selectedOrder === 'interaction' && terms[i].includes('*')) ||
+          order === parseInt(selectedOrder)
         return matchesFilter && matchesOrder
       })
 
@@ -140,18 +158,25 @@ function LibraryPanel({ data, results, config, active, loading }) {
       .range([0, filteredIndices.length * cellSize])
       .padding(0.1)
 
-    // X scale for equations (2 equations)
+    // X scale for equations (N equations)
+    const eqNames = featureNames.map(f => `d${f}/dt`)
     const x = d3.scaleBand()
-      .domain(['dHare/dt', 'dLynx/dt'])
-      .range([0, 2 * cellSize * 3])
+      .domain(eqNames)
+      .range([0, eqNames.length * cellSize * 2])
       .padding(0.2)
 
-    // Draw cells
+    // Draw cells - flatten for N equations
+    const cellData = filteredIndices.flatMap(i =>
+      eqNames.map((eq, eqIdx) => ({
+        termIdx: i,
+        eq,
+        eqIdx,
+        coef: coefficients[eqIdx]?.[i] || 0
+      }))
+    )
+
     const cell = svg.selectAll('.library-cell')
-      .data(filteredIndices.flatMap(i => [
-        { termIdx: i, eq: 'dHare/dt', coef: coefHare[i] || 0 },
-        { termIdx: i, eq: 'dLynx/dt', coef: coefLynx[i] || 0 }
-      ]))
+      .data(cellData)
       .enter()
       .append('g')
       .attr('class', 'library-cell')
@@ -210,7 +235,7 @@ function LibraryPanel({ data, results, config, active, loading }) {
       .attr('fill', 'var(--fg-primary)')
       .style('font-size', '13px')
       .style('font-weight', '600')
-      .text(`Feature Library Θ(x) - ${terms.length} Candidate Terms`)
+      .text(`Feature Library Θ(x) - ${terms.length} Candidate Terms, ${nEquations} Equations`)
 
     // Colorbar
     const colorbarWidth = 120
@@ -290,11 +315,6 @@ function LibraryPanel({ data, results, config, active, loading }) {
 
   if (!active) return null
 
-  const X = data?.map(d => [d.Hare, d.Lynx]) || []
-  const { terms, termNames } = buildLibrary(X, config.polyOrder)
-  const coefficients = results?.model?.coefficients || []
-  const activeCount = coefficients.flat().filter(c => Math.abs(c) > 1e-10).length
-
   return (
     <div className="panel active" role="tabpanel" aria-label="Feature Library">
       <div className="card" style={{marginBottom: '1.5rem'}}>
@@ -306,6 +326,7 @@ function LibraryPanel({ data, results, config, active, loading }) {
           <div style={{display: 'flex', gap: '0.5rem', alignItems: 'center'}}>
             <span className="badge badge-primary">{terms.length} Terms</span>
             <span className="badge badge-success">{activeCount} Active</span>
+            <span className="badge badge-info">{nEquations} Equations</span>
           </div>
         </div>
 
@@ -321,7 +342,7 @@ function LibraryPanel({ data, results, config, active, loading }) {
             />
           </div>
           <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-            <label className="label" style={{marginBottom: 0}}>Polynomial Order:</label>
+            <label className="label" style={{marginBottom: 0}}>Show:</label>
             <select
               className="input"
               value={selectedOrder}
@@ -363,16 +384,14 @@ function LibraryPanel({ data, results, config, active, loading }) {
                 <th>Mathematical Form</th>
                 <th>Order</th>
                 <th>Type</th>
-                <th>dHare/dt Coef</th>
-                <th>dLynx/dt Coef</th>
+                {featureNames.map(f => (
+                  <th key={f} style={{fontFamily: 'monospace'}}>d{f}/dt Coef</th>
+                ))}
                 <th>Status</th>
               </tr>
             </thead>
             <tbody>
               {terms.map((term, i) => {
-                const coefH = coefficients[0]?.[i] || 0
-                const coefL = coefficients[1]?.[i] || 0
-                const isActive = Math.abs(coefH) > 1e-10 || Math.abs(coefL) > 1e-10
                 const order = getTermOrder(term)
                 let type = 'Polynomial'
                 if (term === 'constant') type = 'Constant'
@@ -388,6 +407,8 @@ function LibraryPanel({ data, results, config, active, loading }) {
 
                 if (!matchesFilter || !matchesOrder) return null
 
+                const isActive = coefficients.some((coef, eqIdx) => Math.abs(coef[i] || 0) > 1e-10)
+
                 return (
                   <tr key={i} style={{opacity: isActive ? 1 : 0.6}}>
                     <td><code>{i}</code></td>
@@ -395,12 +416,14 @@ function LibraryPanel({ data, results, config, active, loading }) {
                     <td><code>{termNames[i]}</code></td>
                     <td><span className="badge badge-neutral">{order}</span></td>
                     <td><span className="badge badge-primary">{type}</span></td>
-                    <td style={{fontFamily: 'monospace', color: Math.abs(coefH) > 1e-10 ? 'var(--accent-primary)' : 'var(--fg-muted)'}}>
-                      {coefH === 0 ? '0' : coefH.toFixed(4)}
-                    </td>
-                    <td style={{fontFamily: 'monospace', color: Math.abs(coefL) > 1e-10 ? 'var(--accent-secondary)' : 'var(--fg-muted)'}}>
-                      {coefL === 0 ? '0' : coefL.toFixed(4)}
-                    </td>
+                    {featureNames.map((f, eqIdx) => {
+                      const coef = coefficients[eqIdx]?.[i] || 0
+                      return (
+                        <td key={f} style={{fontFamily: 'monospace', color: Math.abs(coef) > 1e-10 ? 'var(--accent-primary)' : 'var(--fg-muted)'}}>
+                          {coef === 0 ? '0' : coef.toFixed(4)}
+                        </td>
+                      )
+                    })}
                     <td>
                       <span className={isActive ? 'badge badge-success' : 'badge badge-neutral'}>
                         {isActive ? 'Active' : 'Thresholded'}
@@ -423,28 +446,27 @@ function LibraryPanel({ data, results, config, active, loading }) {
           </div>
         </div>
         <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '1.8'}}>
-          <p>The SINDy library Θ(x) constructs candidate functions from the state variables:</p>
+          <p>The SINDy library Θ(x) constructs candidate functions from the state variables x = [x₁, x₂, ..., xₙ]:</p>
 
-          <div className="equation-block" style={{margin: '1rem 0'}}>
-            Θ(x) = [ 1, x₁, x₂, ..., x₁², x₁x₂, x₂², ..., x₁³, x₁²x₂, x₁x₂², x₂³, ..., sin(x₁), cos(x₁), sin(x₂), cos(x₂), ..., x₁sin(x₂), x₁cos(x₂), ... ]
+          <div className="equation-block" style={{margin: '1rem 0', fontSize: '0.85rem'}}>
+            Θ(x) = [ 1, x₁, x₂, ..., xₙ, x₁², x₁x₂, ..., xₙ², ..., x₁ᵖ, ..., sin(x₁), cos(x₁), ..., sin(xₙ), cos(xₙ), ..., x₁sin(x₂), x₁cos(x₂), ... ]
           </div>
 
-          <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>For Lotka-Volterra (2D system):</h4>
+          <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>Term Categories:</h4>
           <ul style={{paddingLeft: '1.5rem', marginTop: '0.5rem', lineHeight: '2'}}>
             <li><strong>Constant:</strong> 1 (1 term)</li>
-            <li><strong>Linear:</strong> x₁, x₂ (2 terms)</li>
-            <li><strong>Quadratic:</strong> x₁², x₁x₂, x₂² (3 terms)</li>
-            <li><strong>Cubic:</strong> x₁³, x₁²x₂, x₁x₂², x₂³ (4 terms)</li>
-            <li><strong>Trigonometric:</strong> sin(x₁), cos(x₁), sin(x₂), cos(x₂) (4 terms)</li>
-            <li><strong>Interactions:</strong> x₁sin(x₂), x₁cos(x₂), x₂sin(x₁), x₂cos(x₁) (4 terms)</li>
+            <li><strong>Linear:</strong> x₁, x₂, ..., xₙ (n terms)</li>
+            <li><strong>Polynomial (order k):</strong> All monomials of degree k (combinations with replacement)</li>
+            <li><strong>Trigonometric:</strong> sin(xᵢ), cos(xᵢ) for each feature (2n terms)</li>
+            <li><strong>Interactions:</strong> xᵢ·sin(xⱼ), xᵢ·cos(xⱼ) for i≠j (2n(n-1) terms)</li>
           </ul>
-          <p style={{marginTop: '0.5rem'}}>Total for poly_order=3: <strong>{terms.length} candidate terms</strong></p>
+          <p style={{marginTop: '0.5rem'}}>Total for poly_order={config?.polyOrder || 3}, n={nEquations}: <strong>{terms.length} candidate terms</strong></p>
 
           <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>The SINDy Ansatz:</h4>
           <div className="equation-block" style={{margin: '1rem 0'}}>
             dx/dt = f(x) = Θ(x) · Ξ
           </div>
-          <p>Where Ξ is a <strong>sparse</strong> coefficient matrix. The sparsity-promoting regression (STLSQ) discovers which terms are truly active in the dynamics.</p>
+          <p>Where Ξ is a <strong>sparse</strong> coefficient matrix of size (n_terms × n_features). The sparsity-promoting regression (STLSQ) discovers which terms are truly active in the dynamics for each equation.</p>
         </div>
       </div>
     </div>

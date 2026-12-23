@@ -41,9 +41,9 @@ const methodologySections = [
           <ol style={{ paddingLeft: '1.5rem', color: 'var(--fg-secondary)', fontSize: '0.9rem', lineHeight: '2' }}>
             <li><strong>Data Ingestion</strong> — Time-series & spatiotemporal datasets with provenance tracking</li>
             <li><strong>Preprocessing & Derivative Consensus</strong> — Multi-method differentiation (FD, Savitzky-Golay, Cubic Splines) + normalization</li>
-            <li><strong>Feature Library & Coherence</strong> — Polynomials (order 5), trigonometric, interactions + Gram-Schmidt coherence filter (μ > 0.7)</li>
+            <li><strong>Feature Library & Coherence</strong> — Polynomials (order 5), trigonometric, interactions + Gram-Schmidt coherence filter (μ &gt; 0.7)</li>
             <li><strong>Sparse & Symbolic Discovery</strong> — STLSQ + PySR symbolic regression fallback across log-spaced λ grid</li>
-            <li><strong>Multi-Criteria Model Selection</strong> — AIC, BIC, Cross-Validation, Pareto knee detection, Bootstrap stability (π > 0.9)</li>
+            <li><strong>Multi-Criteria Model Selection</strong> — AIC, BIC, Cross-Validation, Pareto knee detection, Bootstrap stability (π &gt; 0.9)</li>
             <li><strong>Dynamical Validation & Equations</strong> — RK4 integration, parameter estimation, uncertainty quantification</li>
           </ol>
         </div>
@@ -133,7 +133,7 @@ const methodologySections = [
             </tr>
             <tr>
               <td><strong>5. Multi-Criteria Selection</strong></td>
-              <td>AIC/BIC on held-out; k-fold CV (k=5 temporal); Pareto knee (max curvature); Bootstrap stability (B=200, π>0.9)</td>
+              <td>AIC/BIC on held-out; k-fold CV (k=5 temporal); Pareto knee (max curvature); Bootstrap stability (B=200, π &gt; 0.9)</td>
               <td>λ_grid; temporal split 70/30; stability threshold</td>
               <td>Selected λ*; final Ξ*; inclusion probabilities</td>
             </tr>
@@ -321,7 +321,6 @@ function MethodologyPanel({ className = '' }) {
                     gap: '0.75rem',
                     padding: '0.75rem 1rem',
                     borderRadius: 'var(--radius-md)',
-                    border: 'none',
                     background: activeSection === section.id
                       ? 'var(--accent-primary)'
                       : expandedSections.has(section.id)
@@ -336,7 +335,9 @@ function MethodologyPanel({ className = '' }) {
                     fontSize: '0.85rem',
                     fontWeight: activeSection === section.id ? '600' : '500',
                     transition: 'all var(--transition)',
-                    border: '1px solid var(--border)'
+                    border: activeSection === section.id || expandedSections.has(section.id)
+                      ? '1px solid var(--border)'
+                      : 'none'
                   }}
                   onMouseEnter={e => {
                     if (activeSection !== section.id) {

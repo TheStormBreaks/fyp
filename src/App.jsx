@@ -3,7 +3,8 @@ import {
   Play, Pause, RefreshCw, Download, Upload,
   Brain, Database, Zap, Search, Filter,
   ChevronDown, ChevronUp, Settings, Info,
-  Link2, Github, ExternalLink, BookOpen
+  Link2, Github, ExternalLink, BookOpen,
+  X, Loader2
 } from 'lucide-react'
 import Header from './components/Header'
 import DataPanel from './components/DataPanel'
@@ -16,7 +17,7 @@ import MethodologyPanel from './components/MethodologyPanel'
 import EquationDisplay from './components/EquationDisplay'
 import Footer from './components/Footer'
 import { runSINDyAnalysis } from './algorithms/sindy'
-import { loadLynxHareData } from './utils/dataLoader'
+import { loadLynxHareData, loadBuiltinDataset, getBuiltinDatasets, parseAndValidateCSV } from './utils/dataLoader'
 
 function App() {
   const [currentStep, setCurrentStep] = useState(0)
@@ -29,10 +30,19 @@ function App() {
     maxIter: 20,
     normalizeData: true
   })
+
+  // Data source state
+  const [dataSource, setDataSource] = useState('builtin') // 'builtin' | 'upload'
+  const [selectedBuiltin, setSelectedBuiltin] = useState('lynx_hare')
+  const [uploadedFile, setUploadedFile] = useState(null)
   const [data, setData] = useState(null)
+  const [featureNames, setFeatureNames] = useState([])
+  const [timeColumn, setTimeColumn] = useState(null)
+  const [dataMetadata, setDataMetadata] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [showConfig, setShowConfig] = useState(false)
+  const [builtinDatasets, setBuiltinDatasets] = useState([])
 
   const steps = [
     { id: 'methodology', label: 'Framework Overview', icon: BookOpen, desc: 'System design, objectives, SDG alignment, methodology' },
@@ -44,6 +54,11 @@ function App() {
     { id: 'results', label: 'Dynamical Validation & Equations', icon: Link2, desc: 'RK4 integration, parameter estimation, uncertainty quantification' }
   ]
 
+  // Load built-in dataset list on mount
+  useEffect(() => {
+    setBuiltinDatasets(getBuiltinDatasets())
+  }, [])
+
   // Load initial data
   useEffect(() => {
     const initData = async () => {
@@ -51,8 +66,20 @@ function App() {
       try {
         const loadedData = await loadLynxHareData()
         setData(loadedData)
-        // Run initial analysis
-        const results = await runSINDyAnalysis(loadedData, ['Hare', 'Lynx'], config)
+        // Detect feature names and time column from data
+        let detectedFeatures = []
+        let detectedTime = 't'
+        if (loadedData.length > 0) {
+          const keys = Object.keys(loadedData[0])
+          detectedTime = keys.find(k =>
+            ['t', 'time', 'Year', 'year', 'Time', 'TIME', 'timestamp', 'Timestamp'].includes(k)
+          ) || keys[0]
+          detectedFeatures = keys.filter(k => k !== detectedTime && typeof loadedData[0][k] === 'number')
+          setTimeColumn(detectedTime)
+          setFeatureNames(detectedFeatures)
+        }
+        // Run initial analysis - use detected features directly since state is async
+        const results = await runSINDyAnalysis(loadedData, detectedFeatures.length > 0 ? detectedFeatures : ['x1', 'x2'], config)
         setAnalysisResults(results)
       } catch (err) {
         setError(err.message)
@@ -63,27 +90,27 @@ function App() {
     initData()
   }, [])
 
-  // Re-run analysis when config changes
+  // Re-run analysis when config or data changes
   const runAnalysis = useCallback(async () => {
-    if (!data) return
+    if (!data || featureNames.length === 0) return
     setLoading(true)
     setError(null)
     try {
-      const results = await runSINDyAnalysis(data, ['Hare', 'Lynx'], config)
+      const results = await runSINDyAnalysis(data, featureNames, config)
       setAnalysisResults(results)
     } catch (err) {
       setError(err.message)
     } finally {
       setLoading(false)
     }
-  }, [data, config])
+  }, [data, featureNames, config])
 
   useEffect(() => {
-    if (data && !loading) {
+    if (data && featureNames.length > 0 && !loading) {
       const timer = setTimeout(runAnalysis, 100)
       return () => clearTimeout(timer)
     }
-  }, [config, data, loading, runAnalysis])
+  }, [config, data, featureNames, loading, runAnalysis])
 
   // Auto-play through steps
   useEffect(() => {
@@ -126,6 +153,82 @@ function App() {
     setIsAutoPlaying(false)
   }
 
+  // Load a built-in dataset
+  const handleBuiltinSelect = async (datasetId) => {
+    setLoading(true)
+    setError(null)
+    setDataSource('builtin')
+    setSelectedBuiltin(datasetId)
+    setUploadedFile(null)
+    try {
+      const result = loadBuiltinDataset(datasetId)
+      setData(result.data)
+      setFeatureNames(result.featureNames)
+      setTimeColumn(result.timeColumn)
+      setDataMetadata(result.metadata)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Handle CSV file upload
+  const handleFileUpload = (file) => {
+    if (!file) return
+
+    // Validate file type
+    if (!file.name.endsWith('.csv') && !file.name.endsWith('.txt')) {
+      setError('Please upload a CSV file')
+      return
+    }
+
+    setLoading(true)
+    setError(null)
+    setDataSource('upload')
+    setUploadedFile(file)
+    setSelectedBuiltin(null)
+
+    const reader = new FileReader()
+    reader.onload = (e) => {
+      try {
+        const csvText = e.target.result
+        const parsed = parseAndValidateCSV(csvText)
+
+        setData(parsed.data)
+        setFeatureNames(parsed.featureNames)
+        setTimeColumn(parsed.timeColumn)
+        setDataMetadata({
+          name: file.name,
+          nSamples: parsed.nSamples,
+          nFeatures: parsed.nFeatures,
+          source: 'upload'
+        })
+      } catch (err) {
+        setError(`CSV parsing error: ${err.message}`)
+      } finally {
+        setLoading(false)
+      }
+    }
+    reader.onerror = () => {
+      setError('Failed to read file')
+      setLoading(false)
+    }
+    reader.readAsText(file)
+  }
+
+  // Clear upload and go back to built-in
+  const handleClearUpload = () => {
+    setUploadedFile(null)
+    setDataSource('builtin')
+    // Reload the previously selected built-in
+    const result = loadBuiltinDataset(selectedBuiltin || 'lynx_hare')
+    setData(result.data)
+    setFeatureNames(result.featureNames)
+    setTimeColumn(result.timeColumn)
+    setDataMetadata(result.metadata)
+  }
+
   return (
     <div className="app">
       <Header
@@ -136,6 +239,17 @@ function App() {
         loading={loading}
         onRun={runAnalysis}
         onReset={handleReset}
+        // New props for data source management
+        dataSource={dataSource}
+        selectedBuiltin={selectedBuiltin}
+        builtinDatasets={builtinDatasets}
+        onBuiltinSelect={handleBuiltinSelect}
+        onFileUpload={handleFileUpload}
+        uploadedFile={uploadedFile}
+        onClearUpload={handleClearUpload}
+        featureNames={featureNames}
+        timeColumn={timeColumn}
+        dataMetadata={dataMetadata}
       />
 
       <main className="main-content">
@@ -199,12 +313,18 @@ function App() {
               results={analysisResults}
               active={currentStep === 1}
               loading={loading}
+              featureNames={featureNames}
+              timeColumn={timeColumn}
+              dataMetadata={dataMetadata}
             />
             <PreprocessingPanel
               data={data}
               results={analysisResults}
               active={currentStep === 2}
               loading={loading}
+              featureNames={featureNames}
+              timeColumn={timeColumn}
+              config={config}
             />
             <LibraryPanel
               data={data}
@@ -212,6 +332,8 @@ function App() {
               config={config}
               active={currentStep === 3}
               loading={loading}
+              featureNames={featureNames}
+              timeColumn={timeColumn}
             />
             <RegressionPanel
               data={data}
@@ -219,6 +341,8 @@ function App() {
               config={config}
               active={currentStep === 4}
               loading={loading}
+              featureNames={featureNames}
+              timeColumn={timeColumn}
             />
             <ModelSelectionPanel
               data={data}
@@ -226,6 +350,8 @@ function App() {
               config={config}
               active={currentStep === 5}
               loading={loading}
+              featureNames={featureNames}
+              timeColumn={timeColumn}
             />
             <ResultsPanel
               data={data}
@@ -234,6 +360,8 @@ function App() {
               active={currentStep === 6}
               loading={loading}
               onThresholdChange={(threshold) => handleConfigChange('threshold', threshold)}
+              featureNames={featureNames}
+              timeColumn={timeColumn}
             />
           </div>
 
@@ -242,6 +370,7 @@ function App() {
             <EquationDisplay
               results={analysisResults}
               config={config}
+              featureNames={featureNames}
             />
           )}
         </div>

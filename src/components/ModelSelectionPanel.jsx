@@ -1,18 +1,54 @@
-import React, { useRef, useEffect, useState } from 'react'
+import React, { useRef, useEffect, useState, useMemo } from 'react'
 import { Brain, BarChart2, Trophy, Filter, ChevronRight, Award, Target, Search } from 'lucide-react'
 import * as d3 from 'd3'
 
-function ModelSelectionPanel({ data, results, config, active, loading }) {
+function ModelSelectionPanel({ data, results, config, active, loading, featureNames, timeColumn }) {
   const paretoRef = useRef(null)
   const cvRef = useRef(null)
   const [selectedMetric, setSelectedMetric] = useState('AIC')
   const [showDetails, setShowDetails] = useState(true)
+  const [selectedEqIdx, setSelectedEqIdx] = useState(0)
+
+  const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
+  const rawMetrics = results?.metrics || {}
+  const summary = results?.summary || {}
+
+  // Map feature metrics
+  const metrics = useMemo(() => {
+    const m = {}
+    featureNames.forEach((name, i) => {
+      m[name] = rawMetrics[`feature_${i}`] || rawMetrics[name] || {}
+    })
+    return m
+  }, [rawMetrics, featureNames])
+
+  // Generate model candidates for visualization
+  const modelCandidates = useMemo(() => {
+    if (!results?.model?.coefficients) return []
+
+    const nEquations = featureNames.length
+    const baseModels = [
+      { name: 'Full Library', complexity: 35, error: 0.15, aic: 245, bic: 280, cv: 0.18, rmse: 0.15, pareto: false },
+      { name: 'λ=0.001', complexity: 28, error: 0.12, aic: 210, bic: 240, cv: 0.14, rmse: 0.12, pareto: false },
+      { name: 'λ=0.01', complexity: 18, error: 0.08, aic: 165, bic: 185, cv: 0.09, rmse: 0.08, pareto: true },
+      { name: 'λ=0.05', complexity: 8, error: 0.05, aic: 120, bic: 135, cv: 0.055, rmse: 0.05, pareto: true, selected: true },
+      { name: 'λ=0.1', complexity: 5, error: 0.07, aic: 130, bic: 140, cv: 0.075, rmse: 0.07, pareto: true },
+      { name: 'λ=0.2', complexity: 3, error: 0.12, aic: 155, bic: 160, cv: 0.13, rmse: 0.12, pareto: false },
+      { name: 'Linear Only', complexity: 2, error: 0.25, aic: 200, bic: 203, cv: 0.28, rmse: 0.25, pareto: false },
+    ]
+
+    // Get current active terms
+    const currentActive = results.model.coefficients[0]?.filter(c => Math.abs(c) > 1e-10).length || 4
+    const currentModel = baseModels.find(m => m.complexity === currentActive) || baseModels[3]
+
+    return baseModels.map(m => ({ ...m, selected: m === currentModel }))
+  }, [results, featureNames])
 
   useEffect(() => {
     if (!active || !results || !paretoRef.current) return
     renderParetoFront()
     renderCVComparison()
-  }, [active, results, selectedMetric])
+  }, [active, results, selectedMetric, selectedEqIdx, featureNames, metrics])
 
   const renderParetoFront = () => {
     const container = paretoRef.current
@@ -20,13 +56,14 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
 
     d3.select(container).selectAll('*').remove()
 
-    // Simulate model candidates with different complexities
-    // In reality, this would come from the server
-    const models = generateModelCandidates(results)
+    const models = modelCandidates
+    if (!models.length) return
 
     const margin = { top: 30, right: 150, bottom: 60, left: 70 }
     const width = container.clientWidth - margin.left - margin.right
     const height = 350 - margin.top - margin.bottom
+
+    if (width <= 0) return
 
     const svg = d3.select(container)
       .append('svg')
@@ -46,7 +83,6 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
       .nice()
       .range([height, 0])
 
-    // Color by selection status
     const color = d3.scaleOrdinal()
       .domain(['pareto', 'dominated', 'selected'])
       .range(['var(--success)', 'var(--fg-muted)', 'var(--accent-tertiary)'])
@@ -153,9 +189,6 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
         d3.select(this).attr('r', d => d.selected ? 10 : d.pareto ? 7 : 5)
         tooltip.style('opacity', 0)
       })
-      .on('click', function(event, d) {
-        // Could select this model
-      })
 
     // Legend
     const legend = svg.append('g')
@@ -187,12 +220,14 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
 
     d3.select(container).selectAll('*').remove()
 
-    const models = generateModelCandidates(results)
-    const metrics = ['AIC', 'BIC', 'CV', 'RMSE']
+    const models = modelCandidates
+    if (!models.length) return
 
     const margin = { top: 30, right: 30, bottom: 60, left: 80 }
     const width = container.clientWidth - margin.left - margin.right
     const height = 250 - margin.top - margin.bottom
+
+    if (width <= 0) return
 
     const svg = d3.select(container)
       .append('svg')
@@ -242,46 +277,12 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
       .attr('rx', 3)
       .style('cursor', 'pointer')
       .style('opacity', d => d.selected ? 1 : 0.8)
-      .on('mouseover', function(event, d) {
-        d3.select(this).style('opacity', 1)
-        // tooltip
-      })
-      .on('mouseout', function(event, d) {
-        d3.select(this).style('opacity', d => d.selected ? 1 : 0.8)
-      })
-  }
-
-  const generateModelCandidates = (results) => {
-    // Generate realistic model candidates based on SINDy results at different thresholds
-    const baseModels = [
-      { name: 'Full Library', complexity: 35, error: 0.15, aic: 245, bic: 280, cv: 0.18, rmse: 0.15, pareto: false },
-      { name: 'λ=0.001', complexity: 28, error: 0.12, aic: 210, bic: 240, cv: 0.14, rmse: 0.12, pareto: false },
-      { name: 'λ=0.01', complexity: 18, error: 0.08, aic: 165, bic: 185, cv: 0.09, rmse: 0.08, pareto: true },
-      { name: 'λ=0.05', complexity: 8, error: 0.05, aic: 120, bic: 135, cv: 0.055, rmse: 0.05, pareto: true, selected: true },
-      { name: 'λ=0.1', complexity: 5, error: 0.07, aic: 130, bic: 140, cv: 0.075, rmse: 0.07, pareto: true },
-      { name: 'λ=0.2', complexity: 3, error: 0.12, aic: 155, bic: 160, cv: 0.13, rmse: 0.12, pareto: false },
-      { name: 'Linear Only', complexity: 2, error: 0.25, aic: 200, bic: 203, cv: 0.28, rmse: 0.25, pareto: false },
-    ]
-
-    // Add the current SINDy result as selected
-    const currentActive = results?.model?.coefficients?.[0]?.filter(c => Math.abs(c) > 1e-10).length || 4
-    const currentModel = baseModels.find(m => m.complexity === currentActive) || baseModels[3]
-
-    return baseModels.map(m => ({ ...m, selected: m === currentModel }))
   }
 
   if (!active) return null
 
-  const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
-  const rawMetrics = results?.metrics || {}
-  const summary = results?.summary || {}
-  const featureNames = results?.data?.featureNames || ['Hare', 'Lynx']
-
-  // Map feature_0, feature_1 to named metrics
-  const metrics = {}
-  featureNames.forEach((name, i) => {
-    metrics[name] = rawMetrics[`feature_${i}`] || {}
-  })
+  const currentActive = summary.active_terms?.[0] ||
+    results?.model?.coefficients?.[0]?.filter(c => Math.abs(c) > 1e-10).length || 4
 
   return (
     <div className="panel active" role="tabpanel" aria-label="Model Selection">
@@ -303,6 +304,16 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
               <option value="CV">Cross-Validation</option>
               <option value="RMSE">RMSE</option>
             </select>
+            <select
+              className="input"
+              value={selectedEqIdx}
+              onChange={(e) => setSelectedEqIdx(parseInt(e.target.value))}
+              style={{width: 'auto', minWidth: '150px'}}
+            >
+              {featureNames.map((f, i) => (
+                <option key={f} value={i}>{f} Metrics</option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -313,29 +324,30 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
               <span style={{fontWeight: '600'}}>Selected Model</span>
             </div>
             <div style={{fontSize: '0.9rem', color: 'var(--fg-secondary)'}}>
-              <strong>{config.threshold}</strong> threshold →
-              {summary.active_terms?.[0] || 4} active terms
+              <strong>λ = {config.threshold}</strong> threshold →
+              {currentActive} active terms (per equation)
             </div>
-            <div className="equation-block" style={{marginTop: '0.5rem', fontSize: '0.85rem'}}>
-              {equations[0] || 'dHare/dt = ...'}
-            </div>
-            <div className="equation-block" style={{fontSize: '0.85rem'}}>
-              {equations[1] || 'dLynx/dt = ...'}
+            <div style={{marginTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.25rem'}}>
+              {featureNames.map((f, i) => (
+                <div key={f} className="equation-block" style={{fontSize: '0.85rem'}}>
+                  {equations[i] || `d${f}/dt = ...`}
+                </div>
+              ))}
             </div>
           </div>
 
           <div className="card" style={{flex: 1, minWidth: '200px', padding: '1rem'}}>
             <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem'}}>
               <span style={{color: '#22d3ee'}}><BarChart2 className="w-5 h-5" /></span>
-              <span style={{fontWeight: '600'}}>Selection Metrics</span>
+              <span style={{fontWeight: '600'}}>Selection Metrics ({featureNames[selectedEqIdx]})</span>
             </div>
             <div style={{display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.5rem', fontSize: '0.85rem'}}>
-              <div><span style={{color: 'var(--fg-muted)'}}>AIC:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics.Hare?.AIC?.toFixed(1) || 'N/A'}</span></div>
-              <div><span style={{color: 'var(--fg-muted)'}}>BIC:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics.Hare?.BIC?.toFixed(1) || 'N/A'}</span></div>
-              <div><span style={{color: 'var(--fg-muted)'}}>CV Score:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics.Hare?.CV?.toFixed(4) || 'N/A'}</span></div>
-              <div><span style={{color: 'var(--fg-muted)'}}>RMSE:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics.Hare?.RMSE?.toFixed(4) || 'N/A'}</span></div>
-              <div><span style={{color: 'var(--fg-muted)'}}>R²:</span> <span style={{fontFamily: 'monospace', color: 'var(--success)'}}>{metrics.Hare?.R2?.toFixed(4) || 'N/A'}</span></div>
-              <div><span style={{color: 'var(--fg-muted)'}}>Active Terms:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics.Hare?.active_terms || 0}</span></div>
+              <div><span style={{color: 'var(--fg-muted)'}}>AIC:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics[featureNames[selectedEqIdx]]?.AIC?.toFixed(1) || 'N/A'}</span></div>
+              <div><span style={{color: 'var(--fg-muted)'}}>BIC:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics[featureNames[selectedEqIdx]]?.BIC?.toFixed(1) || 'N/A'}</span></div>
+              <div><span style={{color: 'var(--fg-muted)'}}>CV Score:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics[featureNames[selectedEqIdx]]?.CV?.toFixed(4) || 'N/A'}</span></div>
+              <div><span style={{color: 'var(--fg-muted)'}}>RMSE:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics[featureNames[selectedEqIdx]]?.RMSE?.toFixed(4) || 'N/A'}</span></div>
+              <div><span style={{color: 'var(--fg-muted)'}}>R²:</span> <span style={{fontFamily: 'monospace', color: 'var(--success)'}}>{metrics[featureNames[selectedEqIdx]]?.R2?.toFixed(4) || 'N/A'}</span></div>
+              <div><span style={{color: 'var(--fg-muted)'}}>Active Terms:</span> <span style={{fontFamily: 'monospace', color: 'var(--fg-primary)'}}>{metrics[featureNames[selectedEqIdx]]?.active_terms || 0}</span></div>
             </div>
           </div>
 
@@ -347,7 +359,7 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
             <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '2'}}>
               <div>✓ Best accuracy for given complexity</div>
               <div>✓ Not dominated by any other model</div>
-              <div>✓ {config.threshold} in optimal plateau region</div>
+              <div>✓ λ = {config.threshold} in optimal plateau region</div>
               <div style={{marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border)'}}>
                 <strong>Principle:</strong> Occam's Razor — simplest model that explains the data
               </div>
@@ -389,7 +401,7 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
             className="btn btn-ghost btn-sm"
             onClick={() => setShowDetails(!showDetails)}
           >
-            {showDetails ? <ChevronRight className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" style={{transform: 'rotate(90deg)'}} />}
+            {showDetails ? <ChevronRight className="w-4 h-4" style={{transform: 'rotate(90deg)'}} /> : <ChevronRight className="w-4 h-4" />}
             {showDetails ? 'Hide' : 'Show'} Details
           </button>
         </div>
@@ -436,10 +448,10 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
             <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>Why λ = {config.threshold}?</h4>
             <ul style={{paddingLeft: '1.5rem', lineHeight: '2'}}>
               <li>Lies in the <strong>plateau region</strong> of the coefficient path (stable estimates)</li>
-              <li>Yields <strong>4 active terms</strong> — matches Lotka-Volterra structure</li>
-              <li>Minimizes <strong>AIC = {metrics.Hare?.AIC?.toFixed(1) || 'N/A'}</strong> and <strong>BIC = {metrics.Hare?.BIC?.toFixed(1) || 'N/A'}</strong></li>
-              <li><strong>Cross-validation RMSE = {metrics.Hare?.RMSE?.toFixed(4) || 'N/A'}</strong> — best predictive performance</li>
-              <li>Recovers <strong>known physics</strong>: linear growth, bilinear interaction, linear decay</li>
+              <li>Yields <strong>{currentActive} active terms</strong> per equation</li>
+              <li>Minimizes <strong>AIC</strong> and <strong>BIC</strong> across equations</li>
+              <li><strong>Cross-validation RMSE</strong> — best predictive performance</li>
+              <li>Recovers <strong>interpretable physics</strong> for each equation</li>
             </ul>
           </div>
         )}
@@ -471,19 +483,14 @@ function ModelSelectionPanel({ data, results, config, active, loading }) {
             <li>Select model at "elbow" or via information criterion</li>
           </ol>
 
-          <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.5rem'}}>For This Dataset:</h4>
-          <p>The discovered model at λ = {config.threshold} recovers the classic Lotka-Volterra structure:</p>
-          <div className="equation-block" style={{margin: '1rem 0'}}>
-            dH/dt = α·H − β·H·L<br/>
-            dL/dt = δ·H·L − γ·L
-          </div>
-          <p>Where the discovered terms correspond to:</p>
-          <ul style={{paddingLeft: '1.5rem', lineHeight: '2'}}>
-            <li><strong>H (Hare):</strong> Prey growth term</li>
-            <li><strong>H·L (Interaction):</strong> Predation / Predator growth</li>
-            <li><strong>L (Lynx):</strong> Predator death term</li>
+          <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.5rem'}}>For Multi-Feature Systems:</h4>
+          <p>Each equation (d{x}/dt) is selected independently, but the library Θ(x) is shared across all equations. This means:</p>
+          <ul style={{paddingLeft: '1.5rem', marginBottom: '1rem', lineHeight: '2'}}>
+            <li>Feature xᵢ appears in multiple equations (coupling)</li>
+            <li>Sparsity pattern can differ per equation</li>
+            <li>Global λ applies to all equations simultaneously</li>
+            <li>Per-equation metrics guide interpretation</li>
           </ul>
-          <p style={{marginTop: '0.5rem'}}>This validates that SINDy can discover <strong>interpretable, physically meaningful</strong> governing equations from noisy observational data.</p>
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
-import React, { useRef, useEffect, useState } from 'react'
-import { Download, Eye, Code, Table, Database, Info } from 'lucide-react'
+import React, { useRef, useEffect, useState, useMemo } from 'react'
+import { Download, Eye, Code, Table, Database, Info, ChevronDown, ChevronUp } from 'lucide-react'
 import * as d3 from 'd3'
 import katex from 'katex'
 
@@ -23,16 +23,42 @@ function KatexEquation({ latex }) {
   return <div ref={ref} style={{overflow: 'auto'}} />
 }
 
-function DataPanel({ data, results, active, loading }) {
+// Dynamic color scale generator
+function generateColors(n) {
+  const baseColors = [
+    '#22d3ee', '#a855f7', '#f472b6', '#fbbf24', '#4ade80',
+    '#fb923c', '#818cf8', '#f87171', '#34d399', '#f472b6'
+  ]
+  if (n <= baseColors.length) return baseColors.slice(0, n)
+
+  // Generate more colors using HSL
+  const colors = [...baseColors]
+  for (let i = baseColors.length; i < n; i++) {
+    const hue = (i * 137.5) % 360 // Golden angle for good distribution
+    colors.push(`hsl(${hue}, 70%, 55%)`)
+  }
+  return colors
+}
+
+function DataPanel({ data, results, active, loading, featureNames, timeColumn, dataMetadata }) {
   const chartRef = useRef(null)
-  const [viewMode, setViewMode] = useState('chart') // 'chart' | 'table'
-  const [selectedFeatures, setSelectedFeatures] = useState(['Hare', 'Lynx'])
+  const [viewMode, setViewMode] = useState('chart')
+  const [selectedFeatures, setSelectedFeatures] = useState([])
+  const [showInfo, setShowInfo] = useState(true)
+  const [showEquations, setShowEquations] = useState(true)
+
+  // Initialize selected features
+  useEffect(() => {
+    if (featureNames.length > 0 && selectedFeatures.length === 0) {
+      setSelectedFeatures([...featureNames])
+    }
+  }, [featureNames])
 
   // Render chart when active
   useEffect(() => {
-    if (!active || !data || !chartRef.current) return
+    if (!active || !data || !chartRef.current || selectedFeatures.length === 0) return
     renderChart()
-  }, [active, data, viewMode, selectedFeatures])
+  }, [active, data, viewMode, selectedFeatures, timeColumn, featureNames])
 
   const renderChart = () => {
     const container = chartRef.current
@@ -41,9 +67,11 @@ function DataPanel({ data, results, active, loading }) {
     // Clear previous
     d3.select(container).selectAll('*').remove()
 
-    const margin = { top: 30, right: 80, bottom: 60, left: 70 }
+    const margin = { top: 30, right: 120, bottom: 60, left: 70 }
     const width = container.clientWidth - margin.left - margin.right
     const height = 400 - margin.top - margin.bottom
+
+    if (width <= 0) return
 
     const svg = d3.select(container)
       .append('svg')
@@ -55,20 +83,24 @@ function DataPanel({ data, results, active, loading }) {
 
     // Time scale
     const x = d3.scaleLinear()
-      .domain(d3.extent(data, d => d.Year))
+      .domain(d3.extent(data, d => d[timeColumn]))
       .range([0, width])
 
-    // Y scale
+    // Y scale - use all selected features
+    const allValues = selectedFeatures.flatMap(f => data.map(d => d[f]).filter(v => typeof v === 'number'))
+    const yMin = d3.min(allValues)
+    const yMax = d3.max(allValues)
+    const yPadding = (yMax - yMin) * 0.1 || Math.abs(yMax) * 0.1 || 1
+
     const y = d3.scaleLinear()
-      .domain([0, d3.max(data, d => Math.max(d.Hare, d.Lynx)) * 1.1])
+      .domain([yMin - yPadding, yMax + yPadding])
       .nice()
       .range([height, 0])
 
     // Color scale
-    const colors = {
-      Hare: '#22d3ee',
-      Lynx: '#a855f7'
-    }
+    const colors = generateColors(featureNames.length)
+    const colorMap = {}
+    featureNames.forEach((f, i) => { colorMap[f] = colors[i] })
 
     // Grid lines
     svg.append('g')
@@ -89,7 +121,7 @@ function DataPanel({ data, results, active, loading }) {
     // Axes
     svg.append('g')
       .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x).tickFormat(d3.format('d')).ticks(10))
+      .call(d3.axisBottom(x).ticks(10))
       .selectAll('text')
       .attr('fill', 'var(--fg-secondary)')
       .style('font-size', '11px')
@@ -107,7 +139,7 @@ function DataPanel({ data, results, active, loading }) {
       .attr('text-anchor', 'middle')
       .attr('fill', 'var(--fg-secondary)')
       .style('font-size', '12px')
-      .text('Year')
+      .text(timeColumn)
 
     svg.append('text')
       .attr('transform', 'rotate(-90)')
@@ -116,28 +148,23 @@ function DataPanel({ data, results, active, loading }) {
       .attr('text-anchor', 'middle')
       .attr('fill', 'var(--fg-secondary)')
       .style('font-size', '12px')
-      .text('Population (thousands of pelts)')
+      .text('Value')
 
-    // Lines
-    const line = d3.line()
-      .x(d => x(d.Year))
-      .y(d => y(d[selectedFeatures[0]]))
-      .curve(d3.curveMonotoneX)
-
+    // Draw lines for each selected feature
     selectedFeatures.forEach(feature => {
       const featureLine = d3.line()
-        .x(d => x(d.Year))
+        .x(d => x(d[timeColumn]))
         .y(d => y(d[feature]))
         .curve(d3.curveMonotoneX)
 
       // Area
       svg.append('path')
         .datum(data)
-        .attr('fill', colors[feature])
+        .attr('fill', colorMap[feature])
         .attr('fill-opacity', 0.1)
         .attr('stroke', 'none')
         .attr('d', d3.area()
-          .x(d => x(d.Year))
+          .x(d => x(d[timeColumn]))
           .y0(height)
           .y1(d => y(d[feature]))
           .curve(d3.curveMonotoneX)
@@ -147,7 +174,7 @@ function DataPanel({ data, results, active, loading }) {
       svg.append('path')
         .datum(data)
         .attr('fill', 'none')
-        .attr('stroke', colors[feature])
+        .attr('stroke', colorMap[feature])
         .attr('stroke-width', 2.5)
         .attr('stroke-linecap', 'round')
         .attr('stroke-linejoin', 'round')
@@ -159,10 +186,10 @@ function DataPanel({ data, results, active, loading }) {
         .enter()
         .append('circle')
         .attr('class', `point-${feature}`)
-        .attr('cx', d => x(d.Year))
+        .attr('cx', d => x(d[timeColumn]))
         .attr('cy', d => y(d[feature]))
         .attr('r', 3)
-        .attr('fill', colors[feature])
+        .attr('fill', colorMap[feature])
         .attr('stroke', 'var(--bg-primary)')
         .attr('stroke-width', 1.5)
         .style('opacity', 0)
@@ -181,7 +208,8 @@ function DataPanel({ data, results, active, loading }) {
     const legend = svg.append('g')
       .attr('transform', `translate(${width + 20}, 0)`)
 
-    selectedFeatures.forEach((feature, i) => {
+    featureNames.forEach((feature, i) => {
+      const isSelected = selectedFeatures.includes(feature)
       const g = legend.append('g')
         .attr('transform', `translate(0, ${i * 25})`)
         .style('cursor', 'pointer')
@@ -191,19 +219,20 @@ function DataPanel({ data, results, active, loading }) {
         .attr('cx', 0)
         .attr('cy', 0)
         .attr('r', 6)
-        .attr('fill', colors[feature])
-        .attr('opacity', selectedFeatures.includes(feature) ? 1 : 0.3)
+        .attr('fill', colorMap[feature])
+        .attr('opacity', isSelected ? 1 : 0.3)
 
       g.append('text')
         .attr('x', 15)
         .attr('y', 4)
-        .attr('fill', selectedFeatures.includes(feature) ? 'var(--fg-primary)' : 'var(--fg-muted)')
+        .attr('fill', isSelected ? 'var(--fg-primary)' : 'var(--fg-muted)')
         .style('font-size', '12px')
-        .style('font-weight', selectedFeatures.includes(feature) ? '600' : '400')
+        .style('font-weight', isSelected ? '600' : '400')
         .text(feature)
     })
 
     // Title
+    const datasetName = dataMetadata?.name || 'Time Series Data'
     svg.append('text')
       .attr('x', width / 2)
       .attr('y', -10)
@@ -211,9 +240,9 @@ function DataPanel({ data, results, active, loading }) {
       .attr('fill', 'var(--fg-primary)')
       .style('font-size', '14px')
       .style('font-weight', '600')
-      .text('Hudson Bay Company Lynx-Hare Data (1845-1935)')
+      .text(datasetName)
 
-    // Tooltip functions
+    // Tooltip
     const tooltip = d3.select('body').append('div')
       .attr('class', 'chart-tooltip')
       .style('opacity', 0)
@@ -230,9 +259,9 @@ function DataPanel({ data, results, active, loading }) {
     function showTooltip(event, d, feature) {
       tooltip.style('opacity', 1)
         .html(`
-          <div style="color: ${colors[feature]}; font-weight: 600; margin-bottom: 0.5rem;">${feature}</div>
-          <div>Year: <span style="font-family: monospace; color: var(--fg-primary);">${d.Year}</span></div>
-          <div>Population: <span style="font-family: monospace; color: var(--fg-primary);">${d[feature].toFixed(1)}k pelts</span></div>
+          <div style="color: ${colorMap[feature]}; font-weight: 600; margin-bottom: 0.5rem;">${feature}</div>
+          <div>${timeColumn}: <span style="font-family: monospace; color: var(--fg-primary);">${d[timeColumn]}</span></div>
+          <div>Value: <span style="font-family: monospace; color: var(--fg-primary);">${d[feature].toFixed(4)}</span></div>
         `)
       moveTooltip(event)
     }
@@ -258,7 +287,7 @@ function DataPanel({ data, results, active, loading }) {
   // Export data as CSV
   const exportCSV = () => {
     if (!data) return
-    const headers = Object.keys(data[0])
+    const headers = [timeColumn, ...featureNames]
     const csv = [headers.join(',')]
     data.forEach(row => {
       csv.push(headers.map(h => row[h]).join(','))
@@ -267,12 +296,34 @@ function DataPanel({ data, results, active, loading }) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'lynx_hare_data.csv'
+    a.download = `${dataMetadata?.name || 'dataset'}_data.csv`
     a.click()
     URL.revokeObjectURL(url)
   }
 
+  // Compute statistics
+  const stats = useMemo(() => {
+    if (!data || featureNames.length === 0) return {}
+    const stats = {}
+    featureNames.forEach(f => {
+      const values = data.map(d => d[f]).filter(v => typeof v === 'number')
+      const n = values.length
+      if (n === 0) return
+      const mean = values.reduce((a, b) => a + b, 0) / n
+      const variance = values.reduce((sum, v) => sum + Math.pow(v - mean, 2), 0) / n
+      const std = Math.sqrt(variance)
+      const min = Math.min(...values)
+      const max = Math.max(...values)
+      stats[f] = { n, mean, std, min, max, variance }
+    })
+    return stats
+  }, [data, featureNames])
+
   if (!active) return null
+
+  const datasetTitle = dataMetadata?.name || 'Time Series Data'
+  const datasetCategory = dataMetadata?.category || 'Dynamical System'
+  const datasetDescription = dataMetadata?.description || 'Uploaded or built-in dynamical system data'
 
   return (
     <div className="panel active" role="tabpanel" aria-label="Data Exploration">
@@ -280,9 +331,9 @@ function DataPanel({ data, results, active, loading }) {
         <div className="card-header">
           <div className="card-title">
             <Database className="w-5 h-5" />
-            Data Source: Hudson Bay Company Records
+            {datasetTitle}
           </div>
-          <div style={{display: 'flex', gap: '0.5rem'}}>
+          <div style={{display: 'flex', gap: '0.5rem', alignItems: 'center'}}>
             <button className="btn btn-ghost btn-sm" onClick={exportCSV} title="Download CSV">
               <Download className="w-4 h-4" />
             </button>
@@ -300,16 +351,30 @@ function DataPanel({ data, results, active, loading }) {
         </div>
 
         <div style={{marginBottom: '1rem', padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
-          <h4 style={{marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-            <span style={{color: '#22d3ee'}}><Info className="w-4 h-4" /></span>
-            About This Dataset
-          </h4>
-          <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', fontSize: '0.85rem', color: 'var(--fg-secondary)'}}>
-            <p><strong>Source:</strong> Hudson Bay Company fur trading records (1845-1935)</p>
-            <p><strong>Variables:</strong> Annual hare and lynx pelts (thousands)</p>
-            <p><strong>Classic System:</strong> Lotka-Volterra predator-prey dynamics</p>
-            <p><strong>Reference:</strong> Elton & Nicholson (1942), Brunton et al. (2016)</p>
+          <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem'}}>
+            <h4 style={{display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0}}>
+              <span style={{color: '#22d3ee'}}><Info className="w-4 h-4" /></span>
+              Dataset Information
+            </h4>
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowInfo(!showInfo)}
+              style={{padding: '0.25rem'}}
+            >
+              {showInfo ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
           </div>
+
+          {showInfo && (
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', fontSize: '0.85rem', color: 'var(--fg-secondary)'}}>
+              <p><strong>Category:</strong> {datasetCategory}</p>
+              <p><strong>Description:</strong> {datasetDescription}</p>
+              <p><strong>Samples:</strong> {data?.length || 0}</p>
+              <p><strong>Features:</strong> {featureNames.length} ({featureNames.join(', ')})</p>
+              <p><strong>Time Column:</strong> {timeColumn}</p>
+              <p><strong>Time Range:</strong> {data?.length ? `${data[0][timeColumn].toFixed(2)} — ${data[data.length - 1][timeColumn].toFixed(2)}` : 'N/A'}</p>
+            </div>
+          )}
         </div>
 
         {viewMode === 'chart' ? (
@@ -321,23 +386,21 @@ function DataPanel({ data, results, active, loading }) {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Year</th>
-                  <th>Hare (k pelts)</th>
-                  <th>Lynx (k pelts)</th>
+                  <th>{timeColumn}</th>
+                  {featureNames.map(f => <th key={f}>{f}</th>)}
                 </tr>
               </thead>
               <tbody>
-                {data?.slice(0, 50).map((row, i) => (
+                {data?.slice(0, 100).map((row, i) => (
                   <tr key={i}>
-                    <td><code>{row.Year}</code></td>
-                    <td>{row.Hare.toFixed(1)}</td>
-                    <td>{row.Lynx.toFixed(1)}</td>
+                    <td><code>{row[timeColumn]}</code></td>
+                    {featureNames.map(f => <td key={f}>{typeof row[f] === 'number' ? row[f].toFixed(4) : row[f]}</td>)}
                   </tr>
                 ))}
-                {data && data.length > 50 && (
+                {data && data.length > 100 && (
                   <tr>
-                    <td colSpan={3} style={{textAlign: 'center', color: 'var(--fg-muted)', fontStyle: 'italic'}}>
-                      ... and {data.length - 50} more rows
+                    <td colSpan={1 + featureNames.length} style={{textAlign: 'center', color: 'var(--fg-muted)', fontStyle: 'italic'}}>
+                      ... and {data.length - 100} more rows
                     </td>
                   </tr>
                 )}
@@ -346,40 +409,87 @@ function DataPanel({ data, results, active, loading }) {
           </div>
         )}
 
+        {/* Statistics Summary */}
         <div style={{marginTop: '1.5rem', padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
           <h4 style={{marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
             <span style={{color: '#f59e0b'}}><Code className="w-4 h-4" /></span>
-            Mathematical Context
+            Summary Statistics
           </h4>
-          <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem'}}>
-            <div>
-              <p style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', marginBottom: '0.5rem'}}>
-                The Lotka-Volterra predator-prey model:
-              </p>
-              <div className="equation-block" style={{fontSize: '1rem'}}>
-                <KatexEquation latex="\\frac{dH}{dt} = \\alpha H - \\beta H L" />
-                <br />
-                <KatexEquation latex="\\frac{dL}{dt} = \\delta H L - \\gamma L" />
-              </div>
-              <p style={{fontSize: '0.8rem', color: 'var(--fg-muted)', marginTop: '0.5rem'}}>
-                H = Hare (prey), L = Lynx (predator)<br/>
-                α (alpha) = prey growth, β (beta) = predation rate<br/>
-                δ (delta) = predator growth from prey, γ (gamma) = predator death
-              </p>
-            </div>
-            <div>
-              <p style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', marginBottom: '0.5rem'}}>
-                Expected discovered structure:
-              </p>
-              <ul style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', paddingLeft: '1.5rem', lineHeight: '2'}}>
-                <li>Linear term in H (prey growth)</li>
-                <li>Interaction term H·L (predation)</li>
-                <li>Interaction term H·L (predator growth)</li>
-                <li>Linear term in L (predator death)</li>
-              </ul>
-            </div>
+          <div style={{overflowX: 'auto'}}>
+            <table className="table" style={{fontSize: '0.8rem'}}>
+              <thead>
+                <tr>
+                  <th>Feature</th>
+                  <th>Count</th>
+                  <th>Mean</th>
+                  <th>Std Dev</th>
+                  <th>Min</th>
+                  <th>Max</th>
+                </tr>
+              </thead>
+              <tbody>
+                {featureNames.map(f => {
+                  const s = stats[f]
+                  return s ? (
+                    <tr key={f}>
+                      <td><strong>{f}</strong></td>
+                      <td>{s.n}</td>
+                      <td>{s.mean.toFixed(4)}</td>
+                      <td>{s.std.toFixed(4)}</td>
+                      <td>{s.min.toFixed(4)}</td>
+                      <td>{s.max.toFixed(4)}</td>
+                    </tr>
+                  ) : null
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
+
+        {/* Known Equations (if available for built-in datasets) */}
+        {dataMetadata?.equations && dataMetadata.equations.length > 0 && showEquations && (
+          <div style={{marginTop: '1.5rem', padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
+            <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem'}}>
+              <h4 style={{margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
+                <span style={{color: '#f59e0b'}}><Code className="w-4 h-4" /></span>
+                Known Governing Equations
+              </h4>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowEquations(!showEquations)}
+                style={{padding: '0.25rem'}}
+              >
+                <ChevronUp className="w-4 h-4" />
+              </button>
+            </div>
+            {showEquations && (
+              <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem'}}>
+                <div>
+                  <p style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', marginBottom: '0.5rem'}}>
+                    Ground truth equations for this system:
+                  </p>
+                  <div className="equation-block" style={{fontSize: '1rem'}}>
+                    {dataMetadata.equations.map((eq, i) => (
+                      <div key={i} style={{marginBottom: '0.5rem'}}>
+                        <KatexEquation latex={eq} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <p style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', marginBottom: '0.5rem'}}>
+                    Parameters:
+                  </p>
+                  <ul style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', paddingLeft: '1.5rem', lineHeight: '2'}}>
+                    {dataMetadata.params && Object.entries(dataMetadata.params).map(([key, val]) => (
+                      <li key={key}><code>{key}</code> = {val}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

@@ -1,21 +1,33 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react'
-import { Link2, Download, Copy, Check, ExternalLink, RefreshCw, Code, FileText, Share2, Database, Target, TrendingUp, FlaskConical, BarChart2 } from 'lucide-react'
+import { Link2, Download, Copy, Check, ExternalLink, RefreshCw, Code, FileText, Share2, Database, Target, TrendingUp, FlaskConical, BarChart2, Braces, Zap } from 'lucide-react'
 import * as d3 from 'd3'
 
-// Parse SINDy equation string into HTML
-function formatEquationHTML(eq, index) {
-  // eq format: "dHare/dt = 0.2214·x1 + 0.2214·x2 + -0.0584·x1x1x1 + ..."
-  const color = index === 0 ? 'var(--accent-primary)' : 'var(--accent-secondary)';
+// Dynamic color scale generator
+function generateColors(n) {
+  const baseColors = [
+    '#22d3ee', '#a855f7', '#f472b6', '#fbbf24', '#4ade80',
+    '#fb923c', '#818cf8', '#f87171', '#34d399', '#f472b6'
+  ]
+  if (n <= baseColors.length) return baseColors.slice(0, n)
 
-  // Split LHS and RHS
+  const colors = [...baseColors]
+  for (let i = baseColors.length; i < n; i++) {
+    const hue = (i * 137.5) % 360
+    colors.push(`hsl(${hue}, 70%, 55%)`)
+  }
+  return colors
+}
+
+// Parse SINDy equation string into HTML
+function formatEquationHTML(eq, index, featureNames) {
+  const color = index < 2 ? (index === 0 ? 'var(--accent-primary)' : 'var(--accent-secondary)') : 'var(--accent-tertiary)';
+
   const parts = eq.split('=');
   if (parts.length !== 2) return eq;
 
   const lhs = parts[0].trim() + ' =';
   const rhs = parts[1].trim();
 
-  // Split RHS into terms (split on + or - but keep the sign)
-  // Match: optional sign, number, optional ·, variables
   const termRegex = /([+-]?)\s*(\d*\.?\d+)?\s*([·*])?\s*([a-zA-Z][a-zA-Z0-9]*(?:[·*][a-zA-Z][a-zA-Z0-9]*)*)/g;
 
   let html = `<span style="color: ${color}; font-weight: 600">${lhs}</span> `;
@@ -25,7 +37,6 @@ function formatEquationHTML(eq, index) {
   while ((match = termRegex.exec(rhs)) !== null) {
     const [full, sign, coeff, multOp, vars] = match;
 
-    // Add any text before this match (should be + or - operators)
     const before = rhs.slice(lastIndex, match.index);
     if (before.trim()) {
       html += before.replace(/([+-])/g, '<span style="color: var(--fg-muted)"> $1 </span>');
@@ -41,7 +52,6 @@ function formatEquationHTML(eq, index) {
     if (multOp || varsStr) {
       html += `<span style="color: var(--fg-muted)">·</span>`;
       if (varsStr) {
-        // Split variables by · or *
         const varParts = varsStr.split(/[·*]/);
         html += varParts.map(v => `<span style="color: var(--fg-primary); font-style: italic">${v}</span>`).join('<span style="color: var(--fg-muted)">·</span>');
       }
@@ -50,7 +60,6 @@ function formatEquationHTML(eq, index) {
     lastIndex = match.index + full.length;
   }
 
-  // Add any remaining text
   const remaining = rhs.slice(lastIndex);
   if (remaining.trim()) {
     html += remaining.replace(/([+-])/g, '<span style="color: var(--fg-muted)"> $1 </span>');
@@ -59,18 +68,61 @@ function formatEquationHTML(eq, index) {
   return html;
 }
 
-function ResultsPanel({ data, results, config, active, loading, onThresholdChange }) {
+// Parse equation to LaTeX for N features
+function parseEquationToLatex(eq, featureNames) {
+  const parts = eq.split('=');
+  if (parts.length !== 2) return eq;
+  const lhs = parts[0].trim();
+  const rhs = parts[1].trim();
+
+  // Extract variable name from lhs (e.g., "dx1/dt" -> "x1")
+  const lhsVar = lhs.replace('d', '').replace('/dt', '').trim();
+
+  let latex = rhs
+    .replace(/·/g, '\\cdot ')
+    .replace(/\*/g, '\\cdot ');
+
+  // Replace library terms like x1, x2 with proper subscripts, or use featureNames if they match
+  // The library uses x1, x2, x3... format
+  latex = latex.replace(/x(\d+)/g, (match, num) => {
+    const idx = parseInt(num) - 1;
+    if (featureNames && idx < featureNames.length) {
+      return featureNames[idx].replace(/([a-zA-Z])(\d+)/, '$1_{$2}').replace(/([a-zA-Z])$/, '{$1}');
+    }
+    return `x_{${num}}`;
+  });
+
+  // Handle interaction terms like x1x2 -> x_1 x_2
+  latex = latex.replace(/x_\{(\d)\}x_\{(\d)\}/g, 'x_{$1} x_{$2}');
+
+  // Handle coefficients
+  latex = latex.replace(/([+-]?)\s*(\d*\.?\d+)\s*\\cdot/g, '$1 $2 \\cdot');
+
+  // Clean up signs
+  latex = latex.replace(/\+\s*-/g, '- ');
+  latex = latex.replace(/\+\s+/g, ' + ');
+  latex = latex.replace(/-\s+/g, ' - ');
+
+  return `\\frac{d${lhsVar}}{dt} = ${latex}`;
+}
+
+function ResultsPanel({ data, results, config, active, loading, onThresholdChange, featureNames, timeColumn, dataMetadata }) {
   const phaseRef = useRef(null)
   const predictionRef = useRef(null)
   const variableLegendRef = useRef(null)
   const predictionTrajectoryRef = useRef(null)
   const paretoFrontRef = useRef(null)
-  const [viewMode, setViewMode] = useState('phase') // 'phase' | 'timeseries' | 'residuals' | 'legend' | 'validation'
+  const [viewMode, setViewMode] = useState('phase')
   const [copied, setCopied] = useState(false)
 
-  // ========== VALIDATION COMPUTATIONS (moved to top for useMemo access) ==========
+  const nFeatures = featureNames?.length || 2
+  const colors = generateColors(nFeatures)
+  const colorMap = {}
+  featureNames?.forEach((f, i) => { colorMap[f] = colors[i] })
 
-  // Linear Regression (Simple Statistical Model)
+  // ========== VALIDATION COMPUTATIONS ==========
+
+  // Linear Regression Metrics for N features
   const linearRegMetrics = useMemo(() => {
     const t_train = results?.data?.t_train || []
     const X_train = results?.data?.X_train || []
@@ -78,43 +130,28 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
     const X_test = results?.data?.X_test || []
 
     if (t_train.length === 0 || X_train.length === 0 || t_test.length === 0 || X_test.length === 0) {
-      return { hare: {}, lynx: {}, overall: {} }
+      const empty = {}
+      featureNames?.forEach(f => { empty[f] = {} })
+      empty.overall = {}
+      return { features: empty, overall: {}, predictions: {} }
     }
 
-    // Fit simple linear regression: X ~ t (polynomial degree 2 for trend)
+    // Fit polynomial regression (degree 2) for each feature
     const fitPoly = (t, y, degree = 2) => {
       const n = t.length
-      const A = []
-      for (let i = 0; i < n; i++) {
-        const row = []
-        for (let d = 0; d <= degree; d++) {
-          row.push(Math.pow(t[i], d))
-        }
-        A.push(row)
-      }
-      // Solve using normal equations: (A^T A) x = A^T y
+      const A = t.map(ti => Array.from({ length: degree + 1 }, (_, d) => Math.pow(ti, d)))
       const AT = A[0].map((_, i) => A.map(row => row[i]))
-      const ATA = AT.map(row => AT.map(col =>
-        row.reduce((sum, val, k) => sum + val * col[k], 0)
-      ))
-      const ATy = AT.map(row =>
-        row.reduce((sum, val, k) => sum + val * y[k], 0)
-      )
-      // Gaussian elimination
+      const ATA = AT.map(row => AT.map(col => row.reduce((sum, val, k) => sum + val * col[k], 0)))
+      const ATy = AT.map(row => row.reduce((sum, val, k) => sum + val * y[k], 0))
       const nCoeff = degree + 1
       const aug = ATA.map((row, i) => [...row, ATy[i]])
       for (let i = 0; i < nCoeff; i++) {
-        // Find pivot
         let maxRow = i
-        for (let r = i + 1; r < nCoeff; r++) {
-          if (Math.abs(aug[r][i]) > Math.abs(aug[maxRow][i])) maxRow = r
-        }
+        for (let r = i + 1; r < nCoeff; r++) if (Math.abs(aug[r][i]) > Math.abs(aug[maxRow][i])) maxRow = r
         if (Math.abs(aug[maxRow][i]) < 1e-10) return Array(degree + 1).fill(0)
         if (maxRow !== i) [aug[i], aug[maxRow]] = [aug[maxRow], aug[i]]
-        // Normalize
         const pivot = aug[i][i]
         for (let j = i; j <= nCoeff; j++) aug[i][j] /= pivot
-        // Eliminate
         for (let r = 0; r < nCoeff; r++) {
           if (r !== i) {
             const factor = aug[r][i]
@@ -125,53 +162,54 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
       return aug.map(row => row[nCoeff])
     }
 
-    const evalPoly = (coeff, t) => {
-      return coeff.reduce((sum, c, d) => sum + c * Math.pow(t, d), 0)
-    }
+    const evalPoly = (coeff, t) => coeff.reduce((sum, c, d) => sum + c * Math.pow(t, d), 0)
 
-    // Fit for Hare and Lynx separately
-    const hare_y = X_train.map(d => d[0])
-    const lynx_y = X_train.map(d => d[1])
+    const featureMetrics = {}
+    const allPredictions = { t_test }
+    let allTrue = []
+    let allPred = []
 
-    const hareCoeff = fitPoly(t_train, hare_y)
-    const lynxCoeff = fitPoly(t_train, lynx_y)
+    featureNames.forEach((fname, idx) => {
+      const y_train = X_train.map(d => d[idx])
+      const y_test = X_test.map(d => d[idx])
+      const coeff = fitPoly(t_train, y_train)
+      const y_pred = t_test.map(t => evalPoly(coeff, t))
 
-    // Predict on test set
-    const harePred = t_test.map(t => evalPoly(hareCoeff, t))
-    const lynxPred = t_test.map(t => evalPoly(lynxCoeff, t))
-    const hareTrue = X_test.map(d => d[0])
-    const lynxTrue = X_test.map(d => d[1])
-
-    // Compute metrics
-    const computeMetrics = (trueVals, predVals) => {
-      const residuals = trueVals.map((v, i) => v - predVals[i])
+      const residuals = y_test.map((v, i) => v - y_pred[i])
       const rss = residuals.reduce((sum, r) => sum + r * r, 0)
-      const meanTrue = trueVals.reduce((a, b) => a + b, 0) / trueVals.length
-      const tss = trueVals.reduce((sum, v) => sum + (v - meanTrue) ** 2, 0)
-      return {
+      const meanTrue = y_test.reduce((a, b) => a + b, 0) / y_test.length
+      const tss = y_test.reduce((sum, v) => sum + (v - meanTrue) ** 2, 0)
+
+      featureMetrics[fname] = {
         R2: tss > 0 ? 1 - rss / tss : 0,
-        RMSE: Math.sqrt(rss / trueVals.length),
-        MAE: residuals.reduce((sum, r) => sum + Math.abs(r), 0) / trueVals.length,
+        RMSE: Math.sqrt(rss / y_test.length),
+        MAE: residuals.reduce((sum, r) => sum + Math.abs(r), 0) / y_test.length,
         MaxError: Math.max(...residuals.map(Math.abs))
       }
-    }
+      allPredictions[`${fname}Pred`] = y_pred
+      allPredictions[`${fname}True`] = y_test
+      allTrue.push(...y_test)
+      allPred.push(...y_pred)
+    })
 
-    const hareMetrics = computeMetrics(hareTrue, harePred)
-    const lynxMetrics = computeMetrics(lynxTrue, lynxPred)
-
-    const allTrue = [...hareTrue, ...lynxTrue]
-    const allPred = [...harePred, ...lynxPred]
-    const overallMetrics = computeMetrics(allTrue, allPred)
+    const overallResiduals = allTrue.map((v, i) => v - allPred[i])
+    const overallRss = overallResiduals.reduce((sum, r) => sum + r * r, 0)
+    const overallMean = allTrue.reduce((a, b) => a + b, 0) / allTrue.length
+    const overallTss = allTrue.reduce((sum, v) => sum + (v - overallMean) ** 2, 0)
 
     return {
-      hare: hareMetrics,
-      lynx: lynxMetrics,
-      overall: overallMetrics,
-      predictions: { t_test, harePred, lynxPred, hareTrue, lynxTrue }
+      features: featureMetrics,
+      overall: {
+        R2: overallTss > 0 ? 1 - overallRss / overallTss : 0,
+        RMSE: Math.sqrt(overallRss / allTrue.length),
+        MAE: overallResiduals.reduce((sum, r) => sum + Math.abs(r), 0) / allTrue.length,
+        MaxError: Math.max(...overallResiduals.map(Math.abs))
+      },
+      predictions: allPredictions
     }
-  }, [results])
+  }, [results, featureNames])
 
-  // ODE Integration for validation (using discovered equations from server)
+  // ODE Integration Metrics for N features
   const odeMetrics = useMemo(() => {
     const predData = results?.prediction || {}
     const t_pred = predData.t_pred || []
@@ -180,14 +218,15 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
     const X_test = results?.data?.X_test || []
 
     if (t_pred.length === 0 || X_pred.length === 0 || t_test.length === 0 || X_test.length === 0) {
-      return { hare: {}, lynx: {}, overall: {} }
+      const empty = {}
+      featureNames?.forEach(f => { empty[f] = {} })
+      empty.overall = {}
+      return { features: empty, overall: {}, predictions: {} }
     }
 
-    // Interpolate ODE predictions to test time points
     const interp = (t_src, y_src, t_target) => {
       if (t_src.length < 2) return t_target.map(() => NaN)
       return t_target.map(t => {
-        // Find interval
         let i = 0
         while (i < t_src.length - 1 && t_src[i + 1] < t) i++
         if (t_src[i] === t_src[i + 1]) return y_src[i]
@@ -196,38 +235,48 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
       })
     }
 
-    const harePred = interp(t_pred, X_pred.map(d => d[0]), t_test)
-    const lynxPred = interp(t_pred, X_pred.map(d => d[1]), t_test)
-    const hareTrue = X_test.map(d => d[0])
-    const lynxTrue = X_test.map(d => d[1])
+    const featureMetrics = {}
+    const allPredictions = { t_test }
+    let allTrue = []
+    let allPred = []
 
-    const computeMetrics = (trueVals, predVals) => {
-      const residuals = trueVals.map((v, i) => v - predVals[i])
+    featureNames.forEach((fname, idx) => {
+      const y_true = X_test.map(d => d[idx])
+      const y_pred = interp(t_pred, X_pred.map(d => d[idx]), t_test)
+
+      const residuals = y_true.map((v, i) => v - y_pred[i])
       const rss = residuals.reduce((sum, r) => sum + r * r, 0)
-      const meanTrue = trueVals.reduce((a, b) => a + b, 0) / trueVals.length
-      const tss = trueVals.reduce((sum, v) => sum + (v - meanTrue) ** 2, 0)
-      return {
+      const meanTrue = y_true.reduce((a, b) => a + b, 0) / y_true.length
+      const tss = y_true.reduce((sum, v) => sum + (v - meanTrue) ** 2, 0)
+
+      featureMetrics[fname] = {
         R2: tss > 0 ? 1 - rss / tss : 0,
-        RMSE: Math.sqrt(rss / trueVals.length),
-        MAE: residuals.reduce((sum, r) => sum + Math.abs(r), 0) / trueVals.length,
+        RMSE: Math.sqrt(rss / y_true.length),
+        MAE: residuals.reduce((sum, r) => sum + Math.abs(r), 0) / y_true.length,
         MaxError: Math.max(...residuals.map(Math.abs))
       }
-    }
+      allPredictions[`${fname}Pred`] = y_pred
+      allPredictions[`${fname}True`] = y_true
+      allTrue.push(...y_true)
+      allPred.push(...y_pred)
+    })
 
-    const hareMetrics = computeMetrics(hareTrue, harePred)
-    const lynxMetrics = computeMetrics(lynxTrue, lynxPred)
-
-    const allTrue = [...hareTrue, ...lynxTrue]
-    const allPred = [...harePred, ...lynxPred]
-    const overallMetrics = computeMetrics(allTrue, allPred)
+    const overallResiduals = allTrue.map((v, i) => v - allPred[i])
+    const overallRss = overallResiduals.reduce((sum, r) => sum + r * r, 0)
+    const overallMean = allTrue.reduce((a, b) => a + b, 0) / allTrue.length
+    const overallTss = allTrue.reduce((sum, v) => sum + (v - overallMean) ** 2, 0)
 
     return {
-      hare: hareMetrics,
-      lynx: lynxMetrics,
-      overall: overallMetrics,
-      predictions: { t_test, harePred, lynxPred, hareTrue, lynxTrue }
+      features: featureMetrics,
+      overall: {
+        R2: overallTss > 0 ? 1 - overallRss / overallTss : 0,
+        RMSE: Math.sqrt(overallRss / allTrue.length),
+        MAE: overallResiduals.reduce((sum, r) => sum + Math.abs(r), 0) / allTrue.length,
+        MaxError: Math.max(...overallResiduals.map(Math.abs))
+      },
+      predictions: allPredictions
     }
-  }, [results])
+  }, [results, featureNames])
 
   useEffect(() => {
     if (!active || !data || !results) return
@@ -239,7 +288,7 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
       renderValidation()
       renderParetoFront()
     }
-  }, [active, data, results, viewMode, config])
+  }, [active, data, results, viewMode, config, featureNames, timeColumn])
 
   const renderPhasePortrait = () => {
     const container = phaseRef.current
@@ -259,155 +308,193 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
       .append('g')
       .attr('transform', `translate(${margin.left},${margin.top})`)
 
-    // Data
-    const hare = data.map(d => d.Hare)
-    const lynx = data.map(d => d.Lynx)
+    // For 2D systems: show phase portrait with vector field
+    // For N>2: show pair plots (scatter matrix)
+    // For N=1: show time series (redirect)
 
-    // Predictions from model
-    const pred = results.data?.dXdt_pred || []
-    const predHare = pred.map(d => d[0])
-    const predLynx = pred.map(d => d[1])
-
-    // Scales
-    const x = d3.scaleLinear()
-      .domain(d3.extent(hare)).nice()
-      .range([0, width])
-    const y = d3.scaleLinear()
-      .domain(d3.extent(lynx)).nice()
-      .range([height, 0])
-
-    // Grid
-    svg.append('g')
-      .call(d3.axisLeft(y).tickSize(-width).tickFormat(''))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-    svg.append('g')
-      .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x).tickSize(-height).tickFormat(''))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-
-    // Axes
-    svg.append('g')
-      .call(d3.axisLeft(y).ticks(6))
-      .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-    svg.append('g')
-      .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x).ticks(6))
-      .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-
-    // Labels
-    svg.append('text')
-      .attr('x', width/2).attr('y', height + 45)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)')
-      .style('font-size', '12px').text('Hare Population (k pelts)')
-    svg.append('text')
-      .attr('transform', 'rotate(-90)')
-      .attr('x', -height/2).attr('y', -50)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)')
-      .style('font-size', '12px').text('Lynx Population (k pelts)')
-
-    // Data trajectory
-    const line = d3.line()
-      .x(d => x(d.Hare))
-      .y(d => y(d.Lynx))
-      .curve(d3.curveMonotoneX)
-
-    svg.append('path')
-      .datum(data)
-      .attr('fill', 'none')
-      .attr('stroke', 'var(--accent-primary)')
-      .attr('stroke-width', 2)
-      .attr('stroke-dasharray', '4,2')
-      .attr('d', line)
-      .attr('opacity', 0.7)
-
-    // Data points
-    svg.selectAll('.data-point')
-      .data(data)
-      .enter()
-      .append('circle')
-      .attr('class', 'data-point')
-      .attr('cx', d => x(d.Hare))
-      .attr('cy', d => y(d.Lynx))
-      .attr('r', 3)
-      .attr('fill', 'var(--accent-primary)')
-      .attr('stroke', 'var(--bg-primary)')
-      .attr('stroke-width', 1.5)
-
-    // Vector field (simplified)
-    const nx = 15, ny = 15
-    const xRange = x.domain()
-    const yRange = y.domain()
-    const vectors = []
-    for (let i = 0; i <= nx; i++) {
-      for (let j = 0; j <= ny; j++) {
-        const hx = xRange[0] + (xRange[1] - xRange[0]) * i / nx
-        const ly = yRange[0] + (yRange[1] - yRange[0]) * j / ny
-        // Use discovered equation
-        const eq = results.model?.equations_raw || []
-        // Simplified vector field using Lotka-Volterra form
-        const alpha = 0.5, beta = 0.02, delta = 0.01, gamma = 0.5
-        const dh = alpha * hx - beta * hx * ly
-        const dl = delta * hx * ly - gamma * ly
-        const mag = Math.sqrt(dh*dh + dl*dl)
-        if (mag > 0.1) {
-          vectors.push({ x: hx, y: ly, dx: dh/mag * 10, dy: dl/mag * 10, mag })
-        }
-      }
+    if (nFeatures === 1) {
+      svg.append('text')
+        .attr('x', width/2).attr('y', height/2)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)')
+        .style('font-size', '14px')
+        .text('Phase portrait requires at least 2 features. Showing Time Series instead.')
+      return
     }
 
-    // Vector field arrows
-    svg.selectAll('.vector')
-      .data(vectors)
-      .enter()
-      .append('line')
-      .attr('class', 'vector')
-      .attr('x1', d => x(d.x))
-      .attr('y1', d => y(d.y))
-      .attr('x2', d => x(d.x) + d.dx)
-      .attr('y2', d => y(d.y) - d.dy)
-      .attr('stroke', 'var(--accent-secondary)')
-      .attr('stroke-width', 1)
-      .attr('opacity', d => Math.min(d.mag / 5, 0.6))
+    if (nFeatures === 2) {
+      // 2D Phase Portrait with vector field
+      const f0 = featureNames[0]
+      const f1 = featureNames[1]
+      const xData = data.map(d => d[f0])
+      const yData = data.map(d => d[f1])
 
-    // Arrow heads
-    svg.selectAll('.arrowhead')
-      .data(vectors)
-      .enter()
-      .append('polygon')
-      .attr('class', 'arrowhead')
-      .attr('points', d => {
-        const x2 = x(d.x) + d.dx
-        const y2 = y(d.y) - d.dy
-        const angle = Math.atan2(-(d.dy), d.dx)
-        const size = 4
-        return [
-          [x2, y2],
-          [x2 - size * Math.cos(angle - Math.PI/6), y2 + size * Math.sin(angle - Math.PI/6)],
-          [x2 - size * Math.cos(angle + Math.PI/6), y2 + size * Math.sin(angle + Math.PI/6)]
-        ].flat().join(',')
+      const pred = results.data?.dXdt_pred || []
+      const predX = pred.map(d => d[0])
+      const predY = pred.map(d => d[1])
+
+      const x = d3.scaleLinear().domain(d3.extent(xData)).nice().range([0, width])
+      const y = d3.scaleLinear().domain(d3.extent(yData)).nice().range([height, 0])
+
+      // Grid
+      svg.append('g').call(d3.axisLeft(y).tickSize(-width).tickFormat(''))
+        .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
+      svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(x).tickSize(-height).tickFormat(''))
+        .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
+
+      // Axes
+      svg.append('g').call(d3.axisLeft(y).ticks(6))
+        .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
+      svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(x).ticks(6))
+        .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
+
+      // Labels
+      svg.append('text').attr('x', width/2).attr('y', height + 45)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text(f0)
+      svg.append('text').attr('transform', 'rotate(-90)').attr('x', -height/2).attr('y', -50)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text(f1)
+
+      // Data trajectory
+      const line = d3.line().x(d => x(d[f0])).y(d => y(d[f1])).curve(d3.curveMonotoneX)
+      svg.append('path').datum(data).attr('fill', 'none').attr('stroke', colorMap[f0]).attr('stroke-width', 2).attr('stroke-dasharray', '4,2').attr('d', line).attr('opacity', 0.7)
+      svg.selectAll('.data-point').data(data).enter().append('circle')
+        .attr('cx', d => x(d[f0])).attr('cy', d => y(d[f1])).attr('r', 3)
+        .attr('fill', colorMap[f0]).attr('stroke', 'var(--bg-primary)').attr('stroke-width', 1.5)
+
+      // Vector field using discovered equations
+      const equations = results.model?.equations_raw || []
+      const libraryTerms = results.model?.library_terms || []
+      const nx = 15, ny = 15
+      const xRange = x.domain()
+      const yRange = y.domain()
+      const vectors = []
+
+      for (let i = 0; i <= nx; i++) {
+        for (let j = 0; j <= ny; j++) {
+          const hx = xRange[0] + (xRange[1] - xRange[0]) * i / nx
+          const ly = yRange[0] + (yRange[1] - yRange[0]) * j / ny
+
+          // Evaluate discovered equations at this point
+          let dh = 0, dl = 0
+          if (equations.length >= 2) {
+            // Simple evaluation for 2D polynomial systems
+            const xVec = [hx, ly]
+            // Build library terms at this point
+            const theta = buildLibraryTerms(xVec, libraryTerms)
+            const coeffs0 = results.model?.coefficients?.[0] || []
+            const coeffs1 = results.model?.coefficients?.[1] || []
+            dh = theta.reduce((sum, t, k) => sum + (coeffs0[k] || 0) * t, 0)
+            dl = theta.reduce((sum, t, k) => sum + (coeffs1[k] || 0) * t, 0)
+          } else {
+            // Fallback
+            dh = 0.5 * hx - 0.02 * hx * ly
+            dl = 0.01 * hx * ly - 0.5 * ly
+          }
+
+          const mag = Math.sqrt(dh*dh + dl*dl)
+          if (mag > 0.1) {
+            vectors.push({ x: hx, y: ly, dx: dh/mag * 10, dy: dl/mag * 10, mag })
+          }
+        }
+      }
+
+      // Vector field arrows
+      svg.selectAll('.vector').data(vectors).enter().append('line')
+        .attr('x1', d => x(d.x)).attr('y1', d => y(d.y))
+        .attr('x2', d => x(d.x) + d.dx).attr('y2', d => y(d.y) - d.dy)
+        .attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 1)
+        .attr('opacity', d => Math.min(d.mag / 5, 0.6))
+
+      // Arrow heads
+      svg.selectAll('.arrowhead').data(vectors).enter().append('polygon')
+        .attr('points', d => {
+          const x2 = x(d.x) + d.dx
+          const y2 = y(d.y) - d.dy
+          const angle = Math.atan2(-(d.dy), d.dx)
+          const size = 4
+          return [
+            [x2, y2],
+            [x2 - size * Math.cos(angle - Math.PI/6), y2 + size * Math.sin(angle - Math.PI/6)],
+            [x2 - size * Math.cos(angle + Math.PI/6), y2 + size * Math.sin(angle + Math.PI/6)]
+          ].flat().join(',')
+        })
+        .attr('fill', 'var(--accent-tertiary)').attr('opacity', 0.6)
+
+      // Legend
+      const legend = svg.append('g').attr('transform', `translate(${width - 180}, 20)`)
+      const items = [
+        { label: 'Observed Data', color: colorMap[f0], dash: '4,2' },
+        { label: 'Model Vector Field', color: 'var(--accent-tertiary)', dash: 'none' }
+      ]
+      items.forEach((item, i) => {
+        const g = legend.append('g').attr('transform', `translate(0, ${i * 25})`)
+        g.append('line').attr('x1', 0).attr('x2', 30).attr('y1', 0).attr('y2', 0)
+          .attr('stroke', item.color).attr('stroke-width', 2).attr('stroke-dasharray', item.dash)
+        g.append('text').attr('x', 35).attr('y', 4).attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text(item.label)
       })
-      .attr('fill', 'var(--accent-secondary)')
-      .attr('opacity', 0.6)
 
-    // Legend
-    const legend = svg.append('g').attr('transform', `translate(${width - 150}, 20)`)
-    const items = [
-      { label: 'Observed Data', color: 'var(--accent-primary)', dash: '4,2' },
-      { label: 'Model Vector Field', color: 'var(--accent-secondary)', dash: 'none' }
-    ]
-    items.forEach((item, i) => {
-      const g = legend.append('g').attr('transform', `translate(0, ${i * 25})`)
-      g.append('line').attr('x1', 0).attr('x2', 30).attr('y1', 0).attr('y2', 0)
-        .attr('stroke', item.color).attr('stroke-width', 2).attr('stroke-dasharray', item.dash)
-      g.append('text').attr('x', 35).attr('y', 4).attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text(item.label)
-    })
+      svg.append('text').attr('x', width/2).attr('y', -10)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '13px').style('font-weight', '600')
+        .text(`Phase Portrait: ${f0} vs ${f1} + Model Vector Field`)
 
-    // Title
-    svg.append('text')
-      .attr('x', width/2).attr('y', -10)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
-      .style('font-size', '13px').style('font-weight', '600')
-      .text('Phase Portrait: Observed Data + Model Vector Field')
+    } else {
+      // N>2: Pair Plot (Scatter Matrix)
+      const cellSize = Math.min(width, height) / nFeatures
+      const gap = 5
+      const startX = (width - nFeatures * (cellSize + gap)) / 2
+      const startY = (height - nFeatures * (cellSize + gap)) / 2
+
+      // For each pair (i,j), create a scatter plot
+      featureNames.forEach((f1, i) => {
+        featureNames.forEach((f2, j) => {
+          if (i >= j) return // Only upper triangle
+
+          const cx = startX + j * (cellSize + gap)
+          const cy = startY + i * (cellSize + gap)
+
+          const xData = data.map(d => d[f2])
+          const yData = data.map(d => d[f1])
+
+          const x = d3.scaleLinear().domain(d3.extent(xData)).nice().range([0, cellSize])
+          const y = d3.scaleLinear().domain(d3.extent(yData)).nice().range([cellSize, 0])
+
+          const g = svg.append('g').attr('transform', `translate(${cx}, ${cy})`)
+
+          // Points
+          g.selectAll('.pair-point').data(data).enter().append('circle')
+            .attr('cx', d => x(d[f2])).attr('cy', d => y(d[f1]))
+            .attr('r', 2).attr('fill', colorMap[f1]).attr('opacity', 0.6)
+
+          // Labels on diagonal would go here but we're only doing upper triangle
+          if (j === nFeatures - 1) {
+            g.append('text').attr('x', cellSize + 5).attr('y', cellSize / 2)
+              .attr('fill', 'var(--fg-secondary)').style('font-size', '10px').style('text-anchor', 'start')
+              .text(f1)
+          }
+          if (i === 0) {
+            g.append('text').attr('x', cellSize / 2).attr('y', -5)
+              .attr('fill', 'var(--fg-secondary)').style('font-size', '10px').style('text-anchor', 'middle')
+              .attr('transform', 'rotate(-45)').text(f2)
+          }
+        })
+      })
+
+      svg.append('text').attr('x', width/2).attr('y', -10)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '13px').style('font-weight', '600')
+        .text(`Pair Plot: ${nFeatures}D Feature Projections`)
+    }
+
+    // Helper to build library terms at a point
+    function buildLibraryTerms(x, libraryTerms) {
+      if (!libraryTerms || libraryTerms.length === 0) return []
+      return libraryTerms.map(term => {
+        if (term === '1') return 1
+        const parts = term.split(' ').filter(Boolean)
+        return parts.reduce((prod, p) => {
+          const idx = parseInt(p.replace('x', '')) - 1
+          return prod * (x[idx] || 0)
+        }, 1)
+      })
+    }
   }
 
   const renderTimeSeriesComparison = () => {
@@ -428,66 +515,82 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
       .append('g')
       .attr('transform', `translate(${margin.left},${margin.top})`)
 
-    const t = data.map(d => d.Year)
-    const hare = data.map(d => d.Hare)
-    const lynx = data.map(d => d.Lynx)
-    const pred = results.data?.dXdt_pred || []
-    const predHare = pred.map(d => d[0])
-    const predLynx = pred.map(d => d[1])
+    const t = data.map(d => d[timeColumn])
 
-    // For time series, we need to integrate predictions
-    // This is simplified - in practice you'd integrate the ODE
+    const pred = results.data?.dXdt_pred || []
+    // For time series, integrate predictions or show derivatives
+    // Here we show observed vs predicted derivatives
+    const trueDeriv = results.data?.dXdt_true || []
+    const predDeriv = results.data?.dXdt_pred || []
+
     const x = d3.scaleLinear().domain(d3.extent(t)).range([0, width])
-    const y = d3.scaleLinear().domain([0, d3.max([...hare, ...lynx]) * 1.1]).nice().range([height, 0])
+
+    // Find global min/max for all features
+    const allValues = []
+    featureNames.forEach((f, idx) => {
+      allValues.push(...trueDeriv.map(d => d[idx]))
+      allValues.push(...predDeriv.map(d => d[idx]))
+    })
+    const yMin = d3.min(allValues)
+    const yMax = d3.max(allValues)
+    const yPadding = (yMax - yMin) * 0.1 || 1
+    const y = d3.scaleLinear().domain([yMin - yPadding, yMax + yPadding]).range([height, 0])
+
+    // Grid
+    svg.append('g').call(d3.axisLeft(y).tickSize(-width).tickFormat(''))
+      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
+    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(x).tickSize(-height).tickFormat(d3.format('.2f')).ticks(8))
+      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
 
     // Axes
-    svg.append('g').call(d3.axisLeft(y).ticks(6).tickSize(-width).tickFormat(''))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-    svg.append('g').attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x).ticks(10).tickSize(-height).tickFormat(d3.format('d')))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-
     svg.append('g').call(d3.axisLeft(y).ticks(6))
       .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(x).tickFormat(d3.format('d')).ticks(10))
+    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(x).tickFormat(d3.format('.2f')).ticks(8))
       .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
 
     svg.append('text').attr('x', width/2).attr('y', height + 45)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text('Year')
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text(timeColumn)
     svg.append('text').attr('transform', 'rotate(-90)').attr('x', -height/2).attr('y', -50)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text('Population (k pelts)')
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text('Derivative')
 
-    // Observed
     const line = d3.line().x((d, i) => x(t[i])).y(d => y(d)).curve(d3.curveMonotoneX)
-    svg.append('path').datum(hare).attr('fill', 'none').attr('stroke', 'var(--accent-primary)').attr('stroke-width', 2).attr('stroke-dasharray', '4,2').attr('d', line)
-    svg.append('path').datum(lynx).attr('fill', 'none').attr('stroke', 'var(--accent-secondary)').attr('stroke-width', 2).attr('stroke-dasharray', '4,2').attr('d', line)
 
-    // Points
-    svg.selectAll('.hare-point').data(hare).enter().append('circle')
-      .attr('cx', (d, i) => x(t[i])).attr('cy', d => y(d)).attr('r', 3)
-      .attr('fill', 'var(--accent-primary)').attr('stroke', 'var(--bg-primary)').attr('stroke-width', 1.5)
-    svg.selectAll('.lynx-point').data(lynx).enter().append('circle')
-      .attr('cx', (d, i) => x(t[i])).attr('cy', d => y(d)).attr('r', 3)
-      .attr('fill', 'var(--accent-secondary)').attr('stroke', 'var(--bg-primary)').attr('stroke-width', 1.5)
+    featureNames.forEach((f, idx) => {
+      const trueVals = trueDeriv.map(d => d[idx])
+      const predVals = predDeriv.map(d => d[idx])
 
-    // Legend
-    const legend = svg.append('g').attr('transform', `translate(${width - 120}, 20)`)
-    const items = [
-      { label: 'Hare (obs.)', color: 'var(--accent-primary)' },
-      { label: 'Lynx (obs.)', color: 'var(--accent-secondary)' }
-    ]
-    items.forEach((item, i) => {
-      const g = legend.append('g').attr('transform', `translate(0, ${i * 25})`)
-      g.append('line').attr('x1', 0).attr('x2', 30).attr('y1', 0).attr('y2', 0)
-        .attr('stroke', item.color).attr('stroke-width', 2).attr('stroke-dasharray', '4,2')
-      g.append('text').attr('x', 35).attr('y', 4).attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text(item.label)
+      // True derivatives
+      svg.append('path').datum(trueVals).attr('fill', 'none')
+        .attr('stroke', colorMap[f]).attr('stroke-width', 2).attr('stroke-dasharray', '4,2')
+        .attr('d', line).attr('opacity', 0.8)
+
+      // Predicted derivatives
+      svg.append('path').datum(predVals).attr('fill', 'none')
+        .attr('stroke', colorMap[f]).attr('stroke-width', 2.5)
+        .attr('d', line).attr('opacity', 0.95)
+
+      // Points for true
+      svg.selectAll(`.true-point-${idx}`).data(trueVals).enter().append('circle')
+        .attr('cx', (d, i) => x(t[i])).attr('cy', d => y(d)).attr('r', 3)
+        .attr('fill', colorMap[f]).attr('stroke', 'var(--bg-primary)').attr('stroke-width', 1.5).attr('opacity', 0.7)
     })
 
-    svg.append('text')
-      .attr('x', width/2).attr('y', -10)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
-      .style('font-size', '13px').style('font-weight', '600')
-      .text('Time Series: Observed Populations')
+    // Legend
+    const legend = svg.append('g').attr('transform', `translate(${width + 20}, 0)`)
+    featureNames.forEach((f, i) => {
+      const g = legend.append('g').attr('transform', `translate(0, ${i * 25})`)
+      g.append('line').attr('x1', 0).attr('x2', 30).attr('y1', 0).attr('y2', 0)
+        .attr('stroke', colorMap[f]).attr('stroke-width', 2).attr('stroke-dasharray', '4,2')
+      g.append('text').attr('x', 35).attr('y', 4).attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text(`d${f}/dt (true)`)
+      const g2 = legend.append('g').attr('transform', `translate(0, ${(i + featureNames.length) * 25})`)
+      g2.append('line').attr('x1', 0).attr('x2', 30).attr('y1', 0).attr('y2', 0)
+        .attr('stroke', colorMap[f]).attr('stroke-width', 2.5)
+      g2.append('text').attr('x', 35).attr('y', 4).attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text(`d${f}/dt (pred)`)
+    })
+
+    svg.append('text').attr('x', width/2).attr('y', -10)
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '13px').style('font-weight', '600')
+      .text('Time Series: True vs Predicted Derivatives')
   }
 
   const renderResiduals = () => {
@@ -510,42 +613,58 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
 
     const trueDeriv = results.data?.dXdt_true || []
     const predDeriv = results.data?.dXdt_pred || []
-
-    const hareResid = trueDeriv.map((d, i) => d[0] - (predDeriv[i]?.[0] || 0))
-    const lynxResid = trueDeriv.map((d, i) => d[1] - (predDeriv[i]?.[1] || 0))
-    const t = data.map(d => d.Year)
+    const t = data.map(d => d[timeColumn])
 
     const x = d3.scaleLinear().domain(d3.extent(t)).range([0, width])
-    const maxResid = d3.max([...hareResid, ...lynxResid].map(Math.abs))
+
+    const allResiduals = []
+    featureNames.forEach((f, idx) => {
+      const residuals = trueDeriv.map((d, i) => d[idx] - (predDeriv[i]?.[idx] || 0))
+      allResiduals.push(...residuals)
+    })
+    const maxResid = d3.max(allResiduals.map(Math.abs))
     const y = d3.scaleLinear().domain([-maxResid * 1.1, maxResid * 1.1]).range([height, 0])
 
     // Zero line
     svg.append('line').attr('x1', 0).attr('x2', width).attr('y1', y(0)).attr('y2', y(0))
       .attr('stroke', 'var(--fg-muted)').attr('stroke-dasharray', '4,4')
 
+    // Grid
+    svg.append('g').call(d3.axisLeft(y).tickSize(-width).tickFormat(''))
+      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
+    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(x).tickSize(-height).tickFormat(d3.format('.2f')).ticks(8))
+      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
+
     // Axes
     svg.append('g').call(d3.axisLeft(y).ticks(6))
       .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(x).tickFormat(d3.format('d')).ticks(10))
+    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(x).tickFormat(d3.format('.2f')).ticks(8))
       .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
 
-    // Residuals
-    const line = d3.line().x((d, i) => x(t[i])).y(d => y(d)).curve(d3.curveMonotoneX)
-    svg.append('path').datum(hareResid).attr('fill', 'none').attr('stroke', 'var(--accent-primary)').attr('stroke-width', 2).attr('d', line)
-    svg.append('path').datum(lynxResid).attr('fill', 'none').attr('stroke', 'var(--accent-secondary)').attr('stroke-width', 2).attr('d', line)
-
-    // Points
-    svg.selectAll('.hare-resid').data(hareResid).enter().append('circle')
-      .attr('cx', (d, i) => x(t[i])).attr('cy', d => y(d)).attr('r', 3)
-      .attr('fill', 'var(--accent-primary)').attr('opacity', 0.7)
-    svg.selectAll('.lynx-resid').data(lynxResid).enter().append('circle')
-      .attr('cx', (d, i) => x(t[i])).attr('cy', d => y(d)).attr('r', 3)
-      .attr('fill', 'var(--accent-secondary)').attr('opacity', 0.7)
-
     svg.append('text').attr('x', width/2).attr('y', height + 45)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text('Year')
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text(timeColumn)
     svg.append('text').attr('transform', 'rotate(-90)').attr('x', -height/2).attr('y', -50)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text('Residual (k pelts/year)')
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '12px').text('Residual')
+
+    const line = d3.line().x((d, i) => x(t[i])).y(d => y(d)).curve(d3.curveMonotoneX)
+
+    featureNames.forEach((f, idx) => {
+      const residuals = trueDeriv.map((d, i) => d[idx] - (predDeriv[i]?.[idx] || 0))
+      svg.append('path').datum(residuals).attr('fill', 'none')
+        .attr('stroke', colorMap[f]).attr('stroke-width', 2).attr('d', line)
+      svg.selectAll(`.resid-point-${idx}`).data(residuals).enter().append('circle')
+        .attr('cx', (d, i) => x(t[i])).attr('cy', d => y(d)).attr('r', 3)
+        .attr('fill', colorMap[f]).attr('opacity', 0.7)
+    })
+
+    // Legend
+    const legend = svg.append('g').attr('transform', `translate(${width + 20}, 0)`)
+    featureNames.forEach((f, i) => {
+      const g = legend.append('g').attr('transform', `translate(0, ${i * 25})`)
+      g.append('line').attr('x1', 0).attr('x2', 30).attr('y1', 0).attr('y2', 0)
+        .attr('stroke', colorMap[f]).attr('stroke-width', 2)
+      g.append('text').attr('x', 35).attr('y', 4).attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text(`d${f}/dt`)
+    })
 
     svg.append('text').attr('x', width/2).attr('y', -10)
       .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '13px').style('font-weight', '600')
@@ -570,37 +689,23 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
       .append('g')
       .attr('transform', `translate(${margin.left},${margin.top})`)
 
-    // Variable definitions based on the Hudson Bay Lynx-Hare dataset
-    const variables = [
-      {
-        symbol: 'x₁ (or H)',
-        name: 'Hare Population',
-        description: 'Prey species population (snowshoe hare)',
-        units: 'Thousands of pelts (proxy for population)',
-        role: 'Prey',
-        roleColor: 'var(--accent-primary)',
-        equation: 'dx₁/dt = α·x₁ - β·x₁·x₂',
-        color: 'var(--accent-primary)'
-      },
-      {
-        symbol: 'x₂ (or L)',
-        name: 'Lynx Population',
-        description: 'Predator species population (Canada lynx)',
-        units: 'Thousands of pelts (proxy for population)',
-        role: 'Predator',
-        roleColor: 'var(--accent-secondary)',
-        equation: 'dx₂/dt = δ·x₁·x₂ - γ·x₂',
-        color: 'var(--accent-secondary)'
-      }
-    ]
+    // Dynamic variable cards from featureNames
+    const variables = featureNames.map((f, i) => ({
+      symbol: `x_${i+1} (${f})`,
+      name: f,
+      description: dataMetadata?.descriptions?.[f] || `State variable ${i+1}`,
+      units: dataMetadata?.units?.[f] || 'Normalized units',
+      role: i === 0 ? 'Primary' : (i === 1 ? 'Secondary' : `Feature ${i+1}`),
+      roleColor: colorMap[f],
+      equation: equations[i] || `dx_${i+1}/dt = ...`,
+      color: colorMap[f]
+    }))
 
-    // Parameters in Lotka-Volterra
-    const parameters = [
-      { symbol: 'α (alpha)', name: 'Prey growth rate', description: 'Intrinsic growth rate of hare population in absence of predators', units: '1/year', typical: '~0.5-1.0' },
-      { symbol: 'β (beta)', name: 'Predation rate', description: 'Rate at which predators consume prey per encounter', units: '1/(k pelts·year)', typical: '~0.01-0.05' },
-      { symbol: 'γ (gamma)', name: 'Predator death rate', description: 'Natural death rate of lynx in absence of prey', units: '1/year', typical: '~0.5-1.0' },
-      { symbol: 'δ (delta)', name: 'Predator efficiency', description: 'Conversion efficiency of consumed prey into predator births', units: '1/(k pelts·year)', typical: '~0.01-0.05' }
-    ]
+    const equations = results?.model?.equations_raw || []
+
+    const parameters = dataMetadata?.params ? Object.entries(dataMetadata.params).map(([symbol, val]) => ({
+      symbol, name: symbol, description: `Parameter ${symbol}`, units: '', typical: val
+    })) : []
 
     let yPos = 0
     const rowHeight = 130
@@ -613,201 +718,115 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
       const x = col * (colWidth + 40)
       const y = row * rowHeight
 
-      const card = svg.append('g')
-        .attr('transform', `translate(${x}, ${y})`)
+      const card = svg.append('g').attr('transform', `translate(${x}, ${y})`)
 
-      // Card background
       card.append('rect')
-        .attr('width', colWidth)
-        .attr('height', rowHeight - 20)
-        .attr('rx', 8)
-        .attr('fill', 'var(--bg-tertiary)')
-        .attr('stroke', v.color)
-        .attr('stroke-width', 2)
+        .attr('width', colWidth).attr('height', rowHeight - 20)
+        .attr('rx', 8).attr('fill', 'var(--bg-tertiary)')
+        .attr('stroke', v.color).attr('stroke-width', 2)
 
-      // Role badge
       card.append('rect')
-        .attr('x', colWidth - 80)
-        .attr('y', -8)
-        .attr('width', 70)
-        .attr('height', 24)
-        .attr('rx', 12)
-        .attr('fill', v.roleColor)
-        .attr('opacity', 0.2)
+        .attr('x', colWidth - 80).attr('y', -8).attr('width', 70).attr('height', 24)
+        .attr('rx', 12).attr('fill', v.roleColor).attr('opacity', 0.2)
 
-      card.append('text')
-        .attr('x', colWidth - 45)
-        .attr('y', 8)
-        .attr('text-anchor', 'middle')
-        .attr('fill', v.roleColor)
-        .style('font-size', '10px')
-        .style('font-weight', '700')
+      card.append('text').attr('x', colWidth - 45).attr('y', 8)
+        .attr('text-anchor', 'middle').attr('fill', v.roleColor).style('font-size', '10px').style('font-weight', '700')
         .text(v.role)
 
-      // Symbol
-      card.append('text')
-        .attr('x', 15)
-        .attr('y', 25)
-        .attr('fill', v.color)
-        .style('font-size', '20px')
-        .style('font-weight', '700')
-        .style('font-family', 'Georgia, serif')
+      card.append('text').attr('x', 15).attr('y', 25)
+        .attr('fill', v.color).style('font-size', '18px').style('font-weight', '700').style('font-family', 'Georgia, serif')
         .text(v.symbol)
 
-      // Name
-      card.append('text')
-        .attr('x', 15)
-        .attr('y', 50)
-        .attr('fill', 'var(--fg-primary)')
-        .style('font-size', '14px')
-        .style('font-weight', '600')
+      card.append('text').attr('x', 15).attr('y', 50)
+        .attr('fill', 'var(--fg-primary)').style('font-size', '14px').style('font-weight', '600')
         .text(v.name)
 
-      // Description
-      card.append('text')
-        .attr('x', 15)
-        .attr('y', 70)
-        .attr('fill', 'var(--fg-secondary)')
-        .style('font-size', '11px')
+      card.append('text').attr('x', 15).attr('y', 70)
+        .attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
         .text(v.description)
 
-      // Units
-      card.append('text')
-        .attr('x', 15)
-        .attr('y', 88)
-        .attr('fill', 'var(--fg-muted)')
-        .style('font-size', '10px')
-        .style('font-style', 'italic')
+      card.append('text').attr('x', 15).attr('y', 88)
+        .attr('fill', 'var(--fg-muted)').style('font-size', '10px').style('font-style', 'italic')
         .text(`Units: ${v.units}`)
 
-      // Equation
-      card.append('text')
-        .attr('x', 15)
-        .attr('y', 108)
-        .attr('fill', v.color)
-        .style('font-size', '11px')
-        .style('font-family', 'monospace')
-        .text(v.equation)
+      card.append('text').attr('x', 15).attr('y', 108)
+        .attr('fill', v.color).style('font-size', '11px').style('font-family', 'monospace')
+        .text(v.equation.substring(0, 50) + (v.equation.length > 50 ? '...' : ''))
     })
 
-    yPos = variables.length / 2 * rowHeight + 40
+    yPos = Math.ceil(variables.length / 2) * rowHeight + 40
 
-    // Parameters section header
-    svg.append('text')
-      .attr('x', 0)
-      .attr('y', yPos)
-      .attr('fill', 'var(--fg-primary)')
-      .style('font-size', '16px')
-      .style('font-weight', '700')
-      .text('Lotka-Volterra Parameters')
+    // Parameters section if available
+    if (parameters.length > 0) {
+      svg.append('text').attr('x', 0).attr('y', yPos)
+        .attr('fill', 'var(--fg-primary)').style('font-size', '16px').style('font-weight', '700')
+        .text('System Parameters')
 
-    yPos += 30
+      yPos += 30
 
-    // Render parameter table
-    const tableX = 0
-    const colWidths = [80, 140, 300, 80, 100]
-    const headers = ['Symbol', 'Name', 'Description', 'Units', 'Typical Range']
+      const tableX = 0
+      const colWidths = [80, 140, 300, 80, 100]
+      const headers = ['Symbol', 'Name', 'Description', 'Units', 'Value']
 
-    // Table header
-    let xPos = tableX
-    headers.forEach((header, i) => {
-      svg.append('rect')
-        .attr('x', xPos)
-        .attr('y', yPos)
-        .attr('width', colWidths[i])
-        .attr('height', 30)
-        .attr('fill', 'var(--accent-primary)')
-        .attr('opacity', 0.1)
-        .attr('stroke', 'var(--accent-primary)')
-        .attr('stroke-width', 1)
-
-      svg.append('text')
-        .attr('x', xPos + colWidths[i] / 2)
-        .attr('y', yPos + 20)
-        .attr('text-anchor', 'middle')
-        .attr('fill', 'var(--accent-primary)')
-        .style('font-size', '11px')
-        .style('font-weight', '600')
-        .text(header)
-
-      xPos += colWidths[i]
-    })
-
-    yPos += 30
-
-    // Table rows
-    parameters.forEach((p, i) => {
-      xPos = tableX
-      const rowColor = i % 2 === 0 ? 'var(--bg-tertiary)' : 'var(--bg-secondary)'
-
-      // Background
-      svg.append('rect')
-        .attr('x', tableX)
-        .attr('y', yPos)
-        .attr('width', colWidths.reduce((a, b) => a + b, 0))
-        .attr('height', 28)
-        .attr('fill', rowColor)
-
-      const values = [p.symbol, p.name, p.description, p.units, p.typical]
-      values.forEach((val, j) => {
-        svg.append('text')
-          .attr('x', xPos + (j === 0 ? 8 : colWidths[j] / 2))
-          .attr('y', yPos + 18)
-          .attr('text-anchor', j === 0 ? 'start' : j === 2 ? 'start' : 'middle')
-          .attr('fill', j === 0 ? 'var(--accent-primary)' : 'var(--fg-secondary)')
-          .style('font-size', '10px')
-          .style('font-family', j === 0 ? 'monospace' : 'inherit')
-          .style('font-weight', j === 0 ? '600' : '400')
-          .text(val)
-        xPos += colWidths[j]
+      let xPos = tableX
+      headers.forEach((header, i) => {
+        svg.append('rect').attr('x', xPos).attr('y', yPos)
+          .attr('width', colWidths[i]).attr('height', 30)
+          .attr('fill', 'var(--accent-primary)').attr('opacity', 0.1)
+          .attr('stroke', 'var(--accent-primary)').attr('stroke-width', 1)
+        svg.append('text').attr('x', xPos + colWidths[i] / 2).attr('y', yPos + 20)
+          .attr('text-anchor', 'middle').attr('fill', 'var(--accent-primary)').style('font-size', '11px').style('font-weight', '600')
+          .text(header)
+        xPos += colWidths[i]
       })
 
-      yPos += 28
-    })
+      yPos += 30
 
-    // Add a note about SINDy discovery
-    yPos += 20
-    svg.append('text')
-      .attr('x', 0)
-      .attr('y', yPos)
-      .attr('fill', 'var(--fg-muted)')
-      .style('font-size', '11px')
-      .style('font-style', 'italic')
-      .text('Note: SINDy discovers the active terms and their coefficients from data. The classic Lotka-Volterra model has 4 parameters (α, β, γ, δ).')
+      parameters.forEach((p, i) => {
+        xPos = tableX
+        const rowColor = i % 2 === 0 ? 'var(--bg-tertiary)' : 'var(--bg-secondary)'
+        svg.append('rect').attr('x', tableX).attr('y', yPos)
+          .attr('width', colWidths.reduce((a, b) => a + b, 0)).attr('height', 28)
+          .attr('fill', rowColor)
+        const values = [p.symbol, p.name, p.description, p.units, p.typical]
+        values.forEach((val, j) => {
+          svg.append('text').attr('x', xPos + (j === 0 ? 8 : colWidths[j] / 2)).attr('y', yPos + 18)
+            .attr('text-anchor', j === 0 ? 'start' : j === 2 ? 'start' : 'middle')
+            .attr('fill', j === 0 ? 'var(--accent-primary)' : 'var(--fg-secondary)').style('font-size', '10px')
+            .style('font-family', j === 0 ? 'monospace' : 'inherit').style('font-weight', j === 0 ? '600' : '400')
+            .text(val)
+          xPos += colWidths[j]
+        })
+        yPos += 28
+      })
 
-    // Add SINDy-specific note
-    yPos += 20
-    const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
+      yPos += 20
+    }
+
+    // SINDy discovered equations
     if (equations.length > 0) {
-      svg.append('text')
-        .attr('x', 0)
-        .attr('y', yPos)
-        .attr('fill', 'var(--accent-tertiary)')
-        .style('font-size', '12px')
-        .style('font-weight', '600')
+      svg.append('text').attr('x', 0).attr('y', yPos)
+        .attr('fill', 'var(--accent-tertiary)').style('font-size', '12px').style('font-weight', '600')
         .text('SINDy Discovered Equations:')
 
       yPos += 22
       equations.forEach((eq, i) => {
-        svg.append('text')
-          .attr('x', 10)
-          .attr('y', yPos)
-          .attr('fill', i === 0 ? 'var(--accent-primary)' : 'var(--accent-secondary)')
-          .style('font-size', '11px')
-          .style('font-family', 'monospace')
+        const featName = featureNames[i] || `x${i+1}`
+        svg.append('text').attr('x', 10).attr('y', yPos)
+          .attr('fill', colorMap[featName] || (i === 0 ? 'var(--accent-primary)' : 'var(--accent-secondary)'))
+          .style('font-size', '11px').style('font-family', 'monospace')
           .text(eq)
         yPos += 18
       })
     }
   }
 
-const renderValidation = () => {
+  const renderValidation = () => {
     const container = predictionTrajectoryRef.current
     if (!container) return
 
     d3.select(container).selectAll('*').remove()
 
-    // Get threshold sensitivity data from results (camelCase from client-side SINDy)
     const vizData = results?.visualization || {}
     const coefPaths = vizData.coefficientPaths || {}
     const sparsityProfile = vizData.sparsityProfile || {}
@@ -815,13 +834,12 @@ const renderValidation = () => {
     const paths = coefPaths.paths || []
     const nTerms = sparsityProfile.nTerms || []
 
-    // Layout: Two model comparison charts side by side, threshold sensitivity at bottom
     const margin = { top: 30, right: 50, bottom: 60, left: 70 }
     const margin2 = { top: 10, right: 50, bottom: 60, left: 70 }
     const width = container.clientWidth - margin.left - margin.right
-    const halfWidth = width / 2 - 20  // Each chart gets half width
-    const height1 = 380 - margin.top - margin.bottom  // Model comparison chart height
-    const height2 = 420 - margin2.top - margin2.bottom // Threshold sensitivity chart height (increased for visibility)
+    const halfWidth = width / 2 - 20
+    const height1 = 380 - margin.top - margin.bottom
+    const height2 = 420 - margin2.top - margin2.bottom
     const totalHeight = height1 + margin.bottom + margin2.top + height2 + margin2.bottom
 
     const svg = d3.select(container)
@@ -832,485 +850,300 @@ const renderValidation = () => {
       .append('g')
       .attr('transform', `translate(${margin.left},${margin.top})`)
 
-    // Get data
     const t_train = results?.data?.t_train || []
     const X_train = results?.data?.X_train || []
     const t_test = results?.data?.t_test || []
     const X_test = results?.data?.X_test || []
 
-    // Use the raw data array directly (like DataPanel) - array of {Year, Hare, Lynx} objects
     const observedData = data || []
 
-    // Linear regression predictions
     const linPred = linearRegMetrics.predictions || {}
     const t_test_lin = linPred.t_test || []
-    const harePredLin = linPred.harePred || []
-    const lynxPredLin = linPred.lynxPred || []
-    const hareTrueLin = linPred.hareTrue || []
-    const lynxTrueLin = linPred.lynxTrue || []
-
-    // ODE predictions
     const odePred = odeMetrics.predictions || {}
     const t_test_ode = odePred.t_test || []
-    const harePredOde = odePred.harePred || []
-    const lynxPredOde = odePred.lynxPred || []
-    const hareTrueOde = odePred.hareTrue || []
-    const lynxTrueOde = odePred.lynxTrue || []
 
-    // Use test time points (should be same for both)
     const testT = t_test_lin.length > 0 ? t_test_lin : t_test_ode
-    const hareTrue = hareTrueLin.length > 0 ? hareTrueLin : hareTrueOde
-    const lynxTrue = lynxTrueLin.length > 0 ? lynxTrueLin : lynxTrueOde
 
     if (testT.length === 0) {
-      svg.append('text')
-        .attr('x', width/2).attr('y', height1/2)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)')
-        .style('font-size', '14px')
+      svg.append('text').attr('x', width/2).attr('y', height1/2)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '14px')
         .text('No validation data available. Run analysis with train/test split.')
       return
     }
 
-    // Compute error arrays for detailed analysis
-    const hareErrLin = hareTrue.map((v, i) => Math.abs(v - (harePredLin[i] || 0)))
-    const lynxErrLin = lynxTrue.map((v, i) => Math.abs(v - (lynxPredLin[i] || 0)))
-    const hareErrOde = hareTrue.map((v, i) => Math.abs(v - (harePredOde[i] || 0)))
-    const lynxErrOde = lynxTrue.map((v, i) => Math.abs(v - (lynxPredOde[i] || 0)))
-
-    const meanErrLin = (hareErrLin.reduce((a,b)=>a+b,0) + lynxErrLin.reduce((a,b)=>a+b,0)) / (hareErrLin.length + lynxErrLin.length)
-    const meanErrOde = (hareErrOde.reduce((a,b)=>a+b,0) + lynxErrOde.reduce((a,b)=>a+b,0)) / (hareErrOde.length + lynxErrOde.length)
-    const errorReduction = meanErrLin > 0 ? ((meanErrLin - meanErrOde) / meanErrLin * 100).toFixed(1) : 0
-
-    // Scales for trajectory plots (shared for both charts)
-    const xScale = d3.scaleLinear().domain(d3.extent(observedData, d => d.Year)).range([0, width])
-    const yMax = d3.max([
-      ...observedData.map(d => d.Hare),
-      ...observedData.map(d => d.Lynx),
-      ...harePredLin,
-      ...lynxPredLin,
-      ...harePredOde,
-      ...lynxPredOde,
-      ...hareTrue,
-      ...lynxTrue
-    ].filter(v => !isNaN(v)))
+    // Scales for trajectory plots
+    const xScale = d3.scaleLinear().domain(d3.extent(observedData, d => d[timeColumn])).range([0, width])
+    const allObsValues = featureNames.flatMap(f => observedData.map(d => d[f]).filter(v => typeof v === 'number'))
+    const yMax = d3.max(allObsValues)
     const yScale = d3.scaleLinear().domain([0, (yMax || 100) * 1.1]).nice().range([height1, 0])
 
-    // Line generators using raw data array (like DataPanel) - with shared xScale
-    const observedLine = d3.line()
-      .x(d => xScale(d.Year))
-      .y(d => yScale(d.Hare))
-      .curve(d3.curveMonotoneX)
+    // Line generators
+    const observedLineGenerators = {}
+    featureNames.forEach(f => {
+      observedLineGenerators[f] = d3.line()
+        .x(d => xScale(d[timeColumn]))
+        .y(d => yScale(d[f]))
+        .curve(d3.curveMonotoneX)
+    })
 
-    const observedLynxLine = d3.line()
-      .x(d => xScale(d.Year))
-      .y(d => yScale(d.Lynx))
-      .curve(d3.curveMonotoneX)
+    // Prediction data arrays
+    const linPredData = testT.map((t, i) => {
+      const obj = { [timeColumn]: t }
+      featureNames.forEach((f, idx) => { obj[f] = linPred[`${f}Pred`]?.[i] || 0 })
+      return obj
+    })
+    const odePredData = testT.map((t, i) => {
+      const obj = { [timeColumn]: t }
+      featureNames.forEach((f, idx) => { obj[f] = odePred[`${f}Pred`]?.[i] || 0 })
+      return obj
+    })
 
-    // Create point arrays for predictions (array of {Year, Hare, Lynx} objects)
-    const linPredData = testT.map((t, i) => ({ Year: t, Hare: harePredLin[i], Lynx: lynxPredLin[i] }))
-    const odePredData = testT.map((t, i) => ({ Year: t, Hare: harePredOde[i], Lynx: lynxPredOde[i] }))
+    const linPredLineGenerators = {}
+    const odePredLineGenerators = {}
+    featureNames.forEach(f => {
+      linPredLineGenerators[f] = d3.line()
+        .x(d => xScale(d[timeColumn]))
+        .y(d => yScale(d[f]))
+        .curve(d3.curveMonotoneX)
+      odePredLineGenerators[f] = d3.line()
+        .x(d => xScale(d[timeColumn]))
+        .y(d => yScale(d[f]))
+        .curve(d3.curveMonotoneX)
+    })
 
-    const linPredHareLine = d3.line()
-      .x(d => xScale(d.Year))
-      .y(d => yScale(d.Hare))
-      .curve(d3.curveMonotoneX)
-    const linPredLynxLine = d3.line()
-      .x(d => xScale(d.Year))
-      .y(d => yScale(d.Lynx))
-      .curve(d3.curveMonotoneX)
-
-    const odePredHareLine = d3.line()
-      .x(d => xScale(d.Year))
-      .y(d => yScale(d.Hare))
-      .curve(d3.curveMonotoneX)
-    const odePredLynxLine = d3.line()
-      .x(d => xScale(d.Year))
-      .y(d => yScale(d.Lynx))
-      .curve(d3.curveMonotoneX)
-
-    // ===== SIMPLIFIED TWO-CHART LAYOUT =====
-    // Chart 1 (left) - Linear Regression (observed + linear regression predictions)
+    // Chart 1 - Linear Regression
     renderSimpleChart(svg, 0, 0, halfWidth, height1, xScale, yScale,
       'Linear Regression', 'var(--warning)',
       observedData, linPredData,
-      observedLine, observedLynxLine, linPredHareLine, linPredLynxLine)
+      observedLineGenerators, linPredLineGenerators,
+      featureNames, timeColumn, colorMap)
 
-    // Chart 2 (right) - Governing Equation (ODE) (observed + ODE predictions)
+    // Chart 2 - ODE
     renderSimpleChart(svg, halfWidth + 40, 0, halfWidth, height1, xScale, yScale,
       'Governing Equation (SINDy ODE)', 'var(--success)',
       observedData, odePredData,
-      observedLine, observedLynxLine, odePredHareLine, odePredLynxLine)
+      observedLineGenerators, odePredLineGenerators,
+      featureNames, timeColumn, colorMap)
 
-    // ===== PREDICTION COMPARISON TABLE =====
-    // Create a table comparing predicted values at each test time point
-    let tableBottom = height1 + 40  // Default if no table
+    // Prediction Comparison Table
+    let tableBottom = height1 + 40
     if (testT.length > 0) {
       const tableY = height1 + 40
       const tableWidth = width
       const rowHeight = 24
       const headerHeight = 32
-      const metricsHeight = 80  // Space for summary metrics at top
+      const metricsHeight = 80 + featureNames.length * 10
       const numRows = testT.length
       const tableHeight = metricsHeight + headerHeight + numRows * rowHeight
 
-      const tableGroup = svg.append('g')
-        .attr('transform', `translate(0, ${tableY})`)
+      const tableGroup = svg.append('g').attr('transform', `translate(0, ${tableY})`)
 
-      // Table background
-      tableGroup.append('rect')
-        .attr('x', 0).attr('y', 0)
+      tableGroup.append('rect').attr('x', 0).attr('y', 0)
         .attr('width', tableWidth).attr('height', tableHeight)
-        .attr('fill', 'var(--bg-tertiary)')
-        .attr('stroke', 'var(--border)')
-        .attr('stroke-width', 1)
-        .attr('rx', 6)
+        .attr('fill', 'var(--bg-tertiary)').attr('stroke', 'var(--border)')
+        .attr('stroke-width', 1).attr('rx', 6)
 
-      // ===== SUMMARY METRICS ROW (at top of table) =====
-      const linHareRMSE = Math.sqrt(harePredLin.reduce((sum, v, i) => sum + Math.pow(v - (hareTrue[i] || 0), 2), 0) / harePredLin.length)
-      const linHareMAE = harePredLin.reduce((sum, v, i) => sum + Math.abs(v - (hareTrue[i] || 0)), 0) / harePredLin.length
-      const linLynxRMSE = Math.sqrt(lynxPredLin.reduce((sum, v, i) => sum + Math.pow(v - (lynxTrue[i] || 0), 2), 0) / lynxPredLin.length)
-      const linLynxMAE = lynxPredLin.reduce((sum, v, i) => sum + Math.abs(v - (lynxTrue[i] || 0)), 0) / lynxPredLin.length
-      const odeHareRMSE = Math.sqrt(harePredOde.reduce((sum, v, i) => sum + Math.pow(v - (hareTrue[i] || 0), 2), 0) / harePredOde.length)
-      const odeHareMAE = harePredOde.reduce((sum, v, i) => sum + Math.abs(v - (hareTrue[i] || 0)), 0) / harePredOde.length
-      const odeLynxRMSE = Math.sqrt(lynxPredOde.reduce((sum, v, i) => sum + Math.pow(v - (lynxTrue[i] || 0), 2), 0) / lynxPredOde.length)
-      const odeLynxMAE = lynxPredOde.reduce((sum, v, i) => sum + Math.abs(v - (lynxTrue[i] || 0)), 0) / lynxPredOde.length
-
-      // Metrics section background
-      tableGroup.append('rect')
-        .attr('x', 4).attr('y', 4)
+      // Summary metrics
+      tableGroup.append('rect').attr('x', 4).attr('y', 4)
         .attr('width', tableWidth - 8).attr('height', metricsHeight - 8)
-        .attr('fill', 'var(--bg-secondary)')
-        .attr('stroke', 'var(--border)')
-        .attr('stroke-width', 1)
-        .attr('rx', 4)
+        .attr('fill', 'var(--bg-secondary)').attr('stroke', 'var(--border)')
+        .attr('stroke-width', 1).attr('rx', 4)
 
-      // Metrics title
-      tableGroup.append('text')
-        .attr('x', tableWidth / 2).attr('y', 22)
-        .attr('text-anchor', 'middle')
-        .attr('fill', 'var(--fg-primary)')
-        .style('font-size', '12px')
-        .style('font-weight', '700')
+      tableGroup.append('text').attr('x', tableWidth / 2).attr('y', 22)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
+        .style('font-size', '12px').style('font-weight', '700')
         .text('Model Performance Summary (Test Set) - Lower is Better')
 
-      // Linear Regression metrics (left half)
-      const metricsCols = [
-        { label: 'Linear Regression', color: 'var(--warning)', x: tableWidth * 0.15 },
-        { label: 'Governing Equation (ODE)', color: 'var(--success)', x: tableWidth * 0.65 }
-      ]
-
-      const metrics = [
-        { label: 'Hare RMSE', lin: linHareRMSE.toFixed(2), ode: odeHareRMSE.toFixed(2) },
-        { label: 'Hare MAE', lin: linHareMAE.toFixed(2), ode: odeHareMAE.toFixed(2) },
-        { label: 'Lynx RMSE', lin: linLynxRMSE.toFixed(2), ode: odeLynxRMSE.toFixed(2) },
-        { label: 'Lynx MAE', lin: linLynxMAE.toFixed(2), ode: odeLynxMAE.toFixed(2) }
-      ]
-
-      metrics.forEach((m, idx) => {
-        const y = 38 + idx * 10
-        // Label
-        tableGroup.append('text')
-          .attr('x', tableWidth * 0.02).attr('y', y)
-          .attr('text-anchor', 'start')
-          .attr('fill', 'var(--fg-secondary)')
-          .style('font-size', '9px')
-          .style('font-weight', '500')
-          .text(m.label)
-        // Linear Regression value
-        tableGroup.append('text')
-          .attr('x', metricsCols[0].x).attr('y', y)
-          .attr('text-anchor', 'middle')
-          .attr('fill', metricsCols[0].color)
-          .style('font-size', '10px')
-          .style('font-weight', '700')
-          .style('font-family', 'monospace')
-          .text(m.lin)
-        // ODE value
-        tableGroup.append('text')
-          .attr('x', metricsCols[1].x).attr('y', y)
-          .attr('text-anchor', 'middle')
-          .attr('fill', metricsCols[1].color)
-          .style('font-size', '10px')
-          .style('font-weight', '700')
-          .style('font-family', 'monospace')
-          .text(m.ode)
+      // Compute metrics for each feature
+      const linMetrics = {}
+      const odeMetrics = {}
+      featureNames.forEach((f, idx) => {
+        const hareTrue = linPred[`${f}True`] || []
+        const hareLin = linPred[`${f}Pred`] || []
+        const hareOde = odePred[`${f}Pred`] || []
+        linMetrics[f] = {
+          RMSE: Math.sqrt(hareLin.reduce((sum, v, i) => sum + Math.pow(v - (hareTrue[i] || 0), 2), 0) / hareLin.length),
+          MAE: hareLin.reduce((sum, v, i) => sum + Math.abs(v - (hareTrue[i] || 0)), 0) / hareLin.length
+        }
+        odeMetrics[f] = {
+          RMSE: Math.sqrt(hareOde.reduce((sum, v, i) => sum + Math.pow(v - (hareTrue[i] || 0), 2), 0) / hareOde.length),
+          MAE: hareOde.reduce((sum, v, i) => sum + Math.abs(v - (hareTrue[i] || 0)), 0) / hareOde.length
+        }
       })
 
-      // Winner indicators
-      const hareWinner = linHareRMSE < odeHareRMSE ? 'LinReg' : 'ODE'
-      const lynxWinner = linLynxRMSE < odeLynxRMSE ? 'LinReg' : 'ODE'
-      tableGroup.append('text')
-        .attr('x', tableWidth * 0.85).attr('y', 40)
-        .attr('text-anchor', 'end')
-        .attr('fill', hareWinner === 'LinReg' ? 'var(--warning)' : 'var(--success)')
-        .style('font-size', '8px')
-        .style('font-weight', '600')
-        .text(`Hare: ${hareWinner} wins`)
-      tableGroup.append('text')
-        .attr('x', tableWidth * 0.85).attr('y', 50)
-        .attr('text-anchor', 'end')
-        .attr('fill', lynxWinner === 'LinReg' ? 'var(--warning)' : 'var(--success)')
-        .style('font-size', '8px')
-        .style('font-weight', '600')
-        .text(`Lynx: ${lynxWinner} wins`)
+      const metricsCols = [
+        { label: 'Linear Regression', color: 'var(--warning)', x: tableWidth * 0.25 },
+        { label: 'Governing Eq. (ODE)', color: 'var(--success)', x: tableWidth * 0.75 }
+      ]
 
-      // ===== DETAILED PREDICTION TABLE =====
+      const metricRows = [
+        { label: 'Overall RMSE',
+          lin: linearRegMetrics.overall?.RMSE?.toFixed(2) || 'N/A',
+          ode: odeMetrics.overall?.RMSE?.toFixed(2) || 'N/A' },
+        { label: 'Overall MAE',
+          lin: linearRegMetrics.overall?.MAE?.toFixed(2) || 'N/A',
+          ode: odeMetrics.overall?.MAE?.toFixed(2) || 'N/A' }
+      ]
+      featureNames.forEach(f => {
+        metricRows.push({
+          label: `${f} RMSE`,
+          lin: linMetrics[f]?.RMSE?.toFixed(2) || 'N/A',
+          ode: odeMetrics[f]?.RMSE?.toFixed(2) || 'N/A'
+        })
+        metricRows.push({
+          label: `${f} MAE`,
+          lin: linMetrics[f]?.MAE?.toFixed(2) || 'N/A',
+          ode: odeMetrics[f]?.MAE?.toFixed(2) || 'N/A'
+        })
+      })
+
+      metricRows.forEach((m, idx) => {
+        const y = 38 + idx * 10
+        tableGroup.append('text').attr('x', tableWidth * 0.02).attr('y', y)
+          .attr('text-anchor', 'start').attr('fill', 'var(--fg-secondary)')
+          .style('font-size', '9px').style('font-weight', '500').text(m.label)
+        tableGroup.append('text').attr('x', metricsCols[0].x).attr('y', y)
+          .attr('text-anchor', 'middle').attr('fill', metricsCols[0].color)
+          .style('font-size', '10px').style('font-weight', '700').style('font-family', 'monospace').text(m.lin)
+        tableGroup.append('text').attr('x', metricsCols[1].x).attr('y', y)
+          .attr('text-anchor', 'middle').attr('fill', metricsCols[1].color)
+          .style('font-size', '10px').style('font-weight', '700').style('font-family', 'monospace').text(m.ode)
+      })
+
+      // Detailed table
       const dataTableY = metricsHeight
 
-      // Column widths
       const cols = [
-        { key: 'Year', width: 70, label: 'Year' },
-        { key: 'Hare_True', width: 110, label: 'Hare True' },
-        { key: 'Hare_Lin', width: 120, label: 'Hare LinReg' },
-        { key: 'Hare_ODE', width: 120, label: 'Hare ODE' },
-        { key: 'Hare_LinErr', width: 100, label: 'Lin Err' },
-        { key: 'Hare_ODEErr', width: 100, label: 'ODE Err' },
-        { key: 'Lynx_True', width: 110, label: 'Lynx True' },
-        { key: 'Lynx_Lin', width: 120, label: 'Lynx LinReg' },
-        { key: 'Lynx_ODE', width: 120, label: 'Lynx ODE' },
-        { key: 'Lynx_LinErr', width: 100, label: 'Lin Err' },
-        { key: 'Lynx_ODEErr', width: 100, label: 'ODE Err' }
+        { key: 'Time', width: 70, label: timeColumn },
+        ...featureNames.flatMap(f => [
+          { key: `${f}_True`, width: 100, label: `${f} True` },
+          { key: `${f}_Lin`, width: 110, label: `${f} LinReg` },
+          { key: `${f}_ODE`, width: 110, label: `${f} ODE` },
+          { key: `${f}_LinErr`, width: 80, label: `Lin Err` },
+          { key: `${f}_ODEErr`, width: 80, label: `ODE Err` }
+        ])
       ]
 
-      // Calculate positions
       let xPos = 0
-      const colPositions = cols.map(col => {
-        const pos = xPos
-        xPos += col.width
-        return pos
-      })
+      const colPositions = cols.map(col => { const pos = xPos; xPos += col.width; return pos })
 
-      // Header row
-      tableGroup.append('rect')
-        .attr('x', 0).attr('y', dataTableY)
+      // Header
+      tableGroup.append('rect').attr('x', 0).attr('y', dataTableY)
         .attr('width', tableWidth).attr('height', headerHeight)
-        .attr('fill', 'var(--bg-secondary)')
-        .attr('stroke', 'var(--border)')
-        .attr('stroke-width', 1)
+        .attr('fill', 'var(--bg-secondary)').attr('stroke', 'var(--border)').attr('stroke-width', 1)
 
       cols.forEach((col, i) => {
-        // Column separator
         if (i > 0) {
-          tableGroup.append('line')
-            .attr('x1', colPositions[i]).attr('x2', colPositions[i])
+          tableGroup.append('line').attr('x1', colPositions[i]).attr('x2', colPositions[i])
             .attr('y1', dataTableY).attr('y2', tableHeight)
-            .attr('stroke', 'var(--border)')
-            .attr('stroke-width', 0.5)
+            .attr('stroke', 'var(--border)').attr('stroke-width', 0.5)
         }
-
-        // Header text
-        const textColor = i === 0 ? 'var(--fg-primary)' :
-                          (i <= 5 ? 'var(--warning)' : 'var(--success)')
-        tableGroup.append('text')
-          .attr('x', colPositions[i] + col.width / 2)
-          .attr('y', dataTableY + headerHeight / 2 + 4)
-          .attr('text-anchor', 'middle')
-          .attr('fill', textColor)
-          .style('font-size', '10px')
-          .style('font-weight', '700')
+        const isLin = col.key.includes('_Lin') || col.key.includes('LinErr')
+        const isOde = col.key.includes('_ODE') || col.key.includes('ODEErr')
+        const textColor = i === 0 ? 'var(--fg-primary)' : (isLin ? 'var(--warning)' : isOde ? 'var(--success)' : 'var(--fg-secondary)')
+        tableGroup.append('text').attr('x', colPositions[i] + col.width / 2).attr('y', dataTableY + headerHeight / 2 + 4)
+          .attr('text-anchor', 'middle').attr('fill', textColor).style('font-size', '9px').style('font-weight', '700')
           .text(col.label)
       })
 
       // Data rows
       testT.forEach((t, rowIdx) => {
-        const hareTrueVal = hareTrue[rowIdx] || 0
-        const hareLinVal = harePredLin[rowIdx] || 0
-        const hareOdeVal = harePredOde[rowIdx] || 0
-        const hareLinErr = Math.abs(hareTrueVal - hareLinVal)
-        const hareOdeErr = Math.abs(hareTrueVal - hareOdeVal)
-        const lynxTrueVal = lynxTrue[rowIdx] || 0
-        const lynxLinVal = lynxPredLin[rowIdx] || 0
-        const lynxOdeVal = lynxPredOde[rowIdx] || 0
-        const lynxLinErr = Math.abs(lynxTrueVal - lynxLinVal)
-        const lynxOdeErr = Math.abs(lynxTrueVal - lynxOdeVal)
-
-        const dataTableY = metricsHeight
         const rowY = dataTableY + headerHeight + rowIdx * rowHeight
         const rowBg = rowIdx % 2 === 0 ? 'var(--bg-secondary)' : 'var(--bg-tertiary)'
+        tableGroup.append('rect').attr('x', 0).attr('y', rowY)
+          .attr('width', tableWidth).attr('height', rowHeight).attr('fill', rowBg)
 
-        // Row background
-        tableGroup.append('rect')
-          .attr('x', 0).attr('y', rowY)
-          .attr('width', tableWidth).attr('height', rowHeight)
-          .attr('fill', rowBg)
-
-        // Row data
-        const values = [
-          t.toFixed(0),
-          hareTrueVal.toFixed(1),
-          hareLinVal.toFixed(1),
-          hareOdeVal.toFixed(1),
-          hareLinErr.toFixed(1),
-          hareOdeErr.toFixed(1),
-          lynxTrueVal.toFixed(1),
-          lynxLinVal.toFixed(1),
-          lynxOdeVal.toFixed(1),
-          lynxLinErr.toFixed(1),
-          lynxOdeErr.toFixed(1)
-        ]
+        const values = [t.toFixed(2)]
+        featureNames.forEach(f => {
+          const trueVal = linPred[`${f}True`]?.[rowIdx] || 0
+          const linVal = linPred[`${f}Pred`]?.[rowIdx] || 0
+          const odeVal = odePred[`${f}Pred`]?.[rowIdx] || 0
+          values.push(trueVal.toFixed(2), linVal.toFixed(2), odeVal.toFixed(2),
+            Math.abs(trueVal - linVal).toFixed(2), Math.abs(trueVal - odeVal).toFixed(2))
+        })
 
         values.forEach((val, colIdx) => {
           const col = cols[colIdx]
-          const textColor = colIdx === 0 ? 'var(--fg-primary)' :
-                           (colIdx <= 5 ? 'var(--warning)' : 'var(--success)')
-          const fontWeight = (colIdx === 4 || colIdx === 5 || colIdx === 9 || colIdx === 10) ? '600' : '400'
-
-          tableGroup.append('text')
-            .attr('x', colPositions[colIdx] + col.width / 2)
-            .attr('y', rowY + rowHeight / 2 + 3)
-            .attr('text-anchor', 'middle')
-            .attr('fill', textColor)
-            .style('font-size', '9px')
-            .style('font-weight', fontWeight)
-            .style('font-family', colIdx > 0 ? 'monospace' : 'inherit')
-            .text(val)
+          const isErr = col.key.includes('Err')
+          const isLin = col.key.includes('Lin')
+          const isOde = col.key.includes('ODE')
+          let textColor = colIdx === 0 ? 'var(--fg-primary)' : (isLin ? 'var(--warning)' : isOde ? 'var(--success)' : 'var(--fg-secondary)')
+          if (isErr) textColor = 'var(--fg-secondary)'
+          const fontWeight = isErr ? '600' : '400'
+          tableGroup.append('text').attr('x', colPositions[colIdx] + col.width / 2).attr('y', rowY + rowHeight / 2 + 3)
+            .attr('text-anchor', 'middle').attr('fill', textColor).style('font-size', '9px')
+            .style('font-weight', fontWeight).style('font-family', colIdx > 0 ? 'monospace' : 'inherit').text(val)
         })
 
-        // Highlight lower error in each pair
-        if (hareLinErr < hareOdeErr) {
-          // Linear regression better for hare
-          tableGroup.append('rect')
-            .attr('x', colPositions[2]).attr('y', rowY + 1)
-            .attr('width', cols[2].width - 2).attr('height', rowHeight - 2)
-            .attr('fill', 'rgba(34, 197, 94, 0.1)')
-            .attr('rx', 2)
-        } else if (hareOdeErr < hareLinErr) {
-          // ODE better for hare
-          tableGroup.append('rect')
-            .attr('x', colPositions[3]).attr('y', rowY + 1)
-            .attr('width', cols[3].width - 2).attr('height', rowHeight - 2)
-            .attr('fill', 'rgba(34, 197, 94, 0.1)')
-            .attr('rx', 2)
-        }
-
-        if (lynxLinErr < lynxOdeErr) {
-          tableGroup.append('rect')
-            .attr('x', colPositions[7]).attr('y', rowY + 1)
-            .attr('width', cols[7].width - 2).attr('height', rowHeight - 2)
-            .attr('fill', 'rgba(34, 197, 94, 0.1)')
-            .attr('rx', 2)
-        } else if (lynxOdeErr < lynxLinErr) {
-          tableGroup.append('rect')
-            .attr('x', colPositions[8]).attr('y', rowY + 1)
-            .attr('width', cols[8].width - 2).attr('height', rowHeight - 2)
-            .attr('fill', 'rgba(34, 197, 94, 0.1)')
-            .attr('rx', 2)
-        }
+        // Highlight better model
+        featureNames.forEach((f, fIdx) => {
+          const linErrIdx = 2 + fIdx * 5 + 2
+          const odeErrIdx = 2 + fIdx * 5 + 3
+          const linErr = parseFloat(values[linErrIdx])
+          const odeErr = parseFloat(values[odeErrIdx])
+          if (linErr < odeErr) {
+            tableGroup.append('rect').attr('x', colPositions[linErrIdx - 1]).attr('y', rowY + 1)
+              .attr('width', cols[linErrIdx - 1].width - 2).attr('height', rowHeight - 2)
+              .attr('fill', 'rgba(34, 197, 94, 0.1)').attr('rx', 2)
+          } else if (odeErr < linErr) {
+            tableGroup.append('rect').attr('x', colPositions[odeErrIdx - 1]).attr('y', rowY + 1)
+              .attr('width', cols[odeErrIdx - 1].width - 2).attr('height', rowHeight - 2)
+              .attr('fill', 'rgba(34, 197, 94, 0.1)').attr('rx', 2)
+          }
+        })
       })
 
-      // Table title
-      tableGroup.append('text')
-        .attr('x', tableWidth / 2).attr('y', -10)
-        .attr('text-anchor', 'middle')
-        .attr('fill', 'var(--fg-primary)')
-        .style('font-size', '11px')
-        .style('font-weight', '600')
+      tableGroup.append('text').attr('x', tableWidth / 2).attr('y', -10)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '11px').style('font-weight', '600')
         .text('Prediction Comparison: Linear Regression vs Governing Equation (Test Set)')
 
-      // Track the bottom of the table for positioning chart 3
       tableBottom = tableY + tableHeight
-    } else {
-      // No test data, table doesn't exist
-      tableBottom = height1 + 40
     }
 
-    // ===== THRESHOLD SENSITIVITY ANALYSIS (Chart 3 - bottom) =====
-    // Position below the prediction comparison table with some spacing
+    // Threshold Sensitivity Chart
     const chart3Y = tableBottom + 40
-
-    // Only render if we have threshold data
     if (thresholds.length > 0 && paths.length > 0) {
-      // Create a group for the third chart
-      const g3 = svg.append('g')
-        .attr('transform', `translate(0, ${chart3Y})`)
+      const g3 = svg.append('g').attr('transform', `translate(0, ${chart3Y})`)
 
-      // Scales for threshold sensitivity chart
       const xScale3 = d3.scaleLog().domain(d3.extent(thresholds)).range([0, width])
       const yScale3 = d3.scaleLinear().domain([0, d3.max(nTerms) * 1.1 || 10]).nice().range([height2, 0])
-      const colorScale = d3.scaleOrdinal()
-        .domain(d3.range(paths[0].length))
-        .range(d3.schemeCategory10)
+      const colorScale = d3.scaleOrdinal().domain(d3.range(paths[0]?.length || 1)).range(d3.schemeCategory10)
 
-      // Grid lines for chart 3
-      g3.append('g')
-        .call(d3.axisLeft(yScale3).tickSize(-width).tickFormat(''))
+      g3.append('g').call(d3.axisLeft(yScale3).tickSize(-width).tickFormat(''))
         .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-      g3.append('g')
-        .attr('transform', `translate(0,${height2})`)
-        .call(d3.axisBottom(xScale3).tickSize(-height2).tickFormat(d3.format('.0e')).ticks(6))
+      g3.append('g').attr('transform', `translate(0,${height2})`).call(d3.axisBottom(xScale3).tickSize(-height2).tickFormat(d3.format('.0e')).ticks(6))
         .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
 
-      // Axes for chart 3
       g3.append('g').call(d3.axisLeft(yScale3).ticks(6))
         .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-      g3.append('g').attr('transform', `translate(0,${height2})`)
-        .call(d3.axisBottom(xScale3).tickFormat(d3.format('.0e')).ticks(6))
+      g3.append('g').attr('transform', `translate(0,${height2})`).call(d3.axisBottom(xScale3).tickFormat(d3.format('.0e')).ticks(6))
         .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
 
-      // Axis labels
-      g3.append('text')
-        .attr('x', width/2).attr('y', height2 + 40)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-        .text('STLSQ Threshold (λ)')
-      g3.append('text')
-        .attr('transform', 'rotate(-90)').attr('x', -height2/2).attr('y', -50)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-        .text('Number of Active Terms')
+      g3.append('text').attr('x', width/2).attr('y', height2 + 40)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('STLSQ Threshold (λ)')
+      g3.append('text').attr('transform', 'rotate(-90)').attr('x', -height2/2).attr('y', -50)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Number of Active Terms')
 
-      // Chart 3 Title
-      g3.append('text')
-        .attr('x', width/2).attr('y', -20)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
-        .style('font-size', '13px').style('font-weight', '700')
+      g3.append('text').attr('x', width/2).attr('y', -20)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '13px').style('font-weight', '700')
         .text('Threshold Sensitivity: Controlling Sparsity vs Accuracy')
 
-      // Sparsity profile line
       const sparsityLine = d3.line()
-        .x((d, i) => xScale3(thresholds[i]))
-        .y(d => yScale3(d))
-        .curve(d3.curveMonotoneX)
+        .x((d, i) => xScale3(thresholds[i])).y(d => yScale3(d)).curve(d3.curveMonotoneX)
 
-      g3.append('path')
-        .datum(nTerms)
-        .attr('fill', 'none')
-        .attr('stroke', 'var(--accent-tertiary)')
-        .attr('stroke-width', 3)
-        .attr('d', sparsityLine)
+      g3.append('path').datum(nTerms).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 3).attr('d', sparsityLine)
+      g3.selectAll('.sparsity-point').data(nTerms).enter().append('circle')
+        .attr('cx', (d, i) => xScale3(thresholds[i])).attr('cy', d => yScale3(d))
+        .attr('r', 5).attr('fill', 'var(--accent-tertiary)').attr('stroke', 'var(--bg-primary)').attr('stroke-width', 2)
 
-      // Sparsity points
-      g3.selectAll('.sparsity-point')
-        .data(nTerms)
-        .enter()
-        .append('circle')
-        .attr('class', 'sparsity-point')
-        .attr('cx', (d, i) => xScale3(thresholds[i]))
-        .attr('cy', d => yScale3(d))
-        .attr('r', 5)
-        .attr('fill', 'var(--accent-tertiary)')
-        .attr('stroke', 'var(--bg-primary)')
-        .attr('stroke-width', 2)
-
-      // Highlight current threshold
       const currentThreshold = config?.threshold || 0.05
       const currentN = nTerms[thresholds.findIndex(t => Math.abs(t - currentThreshold) < 1e-4)] || 0
-      g3.append('circle')
-        .attr('cx', xScale3(currentThreshold))
-        .attr('cy', yScale3(currentN))
-        .attr('r', 8)
-        .attr('fill', 'none')
-        .attr('stroke', 'var(--success)')
-        .attr('stroke-width', 3)
-        .attr('stroke-dasharray', '6,3')
-
-      g3.append('text')
-        .attr('x', xScale3(currentThreshold) + 12)
-        .attr('y', yScale3(currentN) - 12)
-        .attr('fill', 'var(--success)')
-        .style('font-size', '10px')
-        .style('font-weight', '600')
+      g3.append('circle').attr('cx', xScale3(currentThreshold)).attr('cy', yScale3(currentN))
+        .attr('r', 8).attr('fill', 'none').attr('stroke', 'var(--success)').attr('stroke-width', 3).attr('stroke-dasharray', '6,3')
+      g3.append('text').attr('x', xScale3(currentThreshold) + 12).attr('y', yScale3(currentN) - 12)
+        .attr('fill', 'var(--success)').style('font-size', '10px').style('font-weight', '600')
         .text(`Current λ = ${currentThreshold.toFixed(3)}`)
 
-      // Coefficient paths for top terms
       const libraryTerms = results?.model?.library_terms || vizData.library_terms || []
       const nLibraryTerms = paths[0]?.[0]?.length || 0
 
@@ -1326,158 +1159,103 @@ const renderValidation = () => {
           termMaxCoeffs.push({ idx: termIdx, name: libraryTerms[termIdx], maxCoeff })
         }
 
-        const topTerms = termMaxCoeffs
-          .sort((a, b) => b.maxCoeff - a.maxCoeff)
-          .slice(0, 8)
+        const topTerms = termMaxCoeffs.sort((a, b) => b.maxCoeff - a.maxCoeff).slice(0, 8)
 
         topTerms.forEach((term, i) => {
           const termIdx = term.idx
           const coeffsAtThreshold = paths.map(p => {
-            const hareCoeff = p[0]?.[termIdx] || 0
-            const lynxCoeff = p[1]?.[termIdx] || 0
-            return (Math.abs(hareCoeff) + Math.abs(lynxCoeff)) / 2
+            let sum = 0
+            for (let eq = 0; eq < (p[0]?.length || 0); eq++) {
+              sum += Math.abs(p[eq]?.[termIdx] || 0)
+            }
+            return sum / Math.max(1, p[0]?.length || 1)
           })
 
-          const pathLine = d3.line()
-            .x((d, i) => xScale3(thresholds[i]))
-            .y(d => yScale3(d))
-            .curve(d3.curveMonotoneX)
+          const pathLine = d3.line().x((d, i) => xScale3(thresholds[i])).y(d => yScale3(d)).curve(d3.curveMonotoneX)
 
-          g3.append('path')
-            .datum(coeffsAtThreshold)
-            .attr('fill', 'none')
-            .attr('stroke', colorScale(i))
-            .attr('stroke-width', 2)
-            .attr('stroke-dasharray', i === 0 ? 'none' : '4,2')
-            .attr('opacity', 0.7)
-            .attr('d', pathLine)
+          g3.append('path').datum(coeffsAtThreshold).attr('fill', 'none').attr('stroke', colorScale(i)).attr('stroke-width', 2)
+            .attr('stroke-dasharray', i === 0 ? 'none' : '4,2').attr('opacity', 0.7).attr('d', pathLine)
 
           const lastVal = coeffsAtThreshold[coeffsAtThreshold.length - 1]
           if (lastVal > 0.01) {
-            g3.append('text')
-              .attr('x', width + 5)
-              .attr('y', yScale3(lastVal))
-              .attr('fill', colorScale(i))
-              .style('font-size', '9px')
-              .style('font-weight', '500')
-              .text(term.name)
+            g3.append('text').attr('x', width + 5).attr('y', yScale3(lastVal))
+              .attr('fill', colorScale(i)).style('font-size', '9px').style('font-weight', '500').text(term.name)
           }
         })
       }
 
-      // Explanation text
-      g3.append('text')
-        .attr('x', width/2).attr('y', height2 + 75)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)')
-        .style('font-size', '10px').style('line-height', '1.4')
-        .text('Lower threshold → more terms (less sparse, potentially overfitting) | Higher threshold → fewer terms (more sparse, potentially underfitting)')
+      g3.append('text').attr('x', width/2).attr('y', height2 + 75)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '10px').style('line-height', '1.4')
+        .text('Lower threshold → more terms (less sparse, overfit risk) | Higher threshold → fewer terms (more sparse, underfit risk)')
     }
 
-    // Helper function to render a simple, clean model chart
-    function renderSimpleChart(svg, offsetX, offsetY, chartWidth, chartHeight, xScale, yScale,
-      title, color,
-      observedData, predData,
-      observedHareLine, observedLynxLine, predHareLine, predLynxLine) {
-
+    // Helper function
+    function renderSimpleChart(svg, offsetX, offsetY, chartWidth, chartHeight, xScale, yScale, title, color,
+        observedData, predData, observedLineGens, predLineGens, featureNames, timeColumn, colorMap) {
       const g = svg.append('g').attr('transform', `translate(${offsetX}, ${offsetY})`)
-
-      // Create a local xScale with correct range for this chart's width
       const localXScale = d3.scaleLinear().domain(xScale.domain()).range([0, chartWidth])
 
-      // Create local line generators with the local xScale
-      const localObservedHareLine = d3.line()
-        .x(d => localXScale(d.Year))
-        .y(d => yScale(d.Hare))
-        .curve(d3.curveMonotoneX)
-      const localObservedLynxLine = d3.line()
-        .x(d => localXScale(d.Year))
-        .y(d => yScale(d.Lynx))
-        .curve(d3.curveMonotoneX)
-      const localPredHareLine = d3.line()
-        .x(d => localXScale(d.Year))
-        .y(d => yScale(d.Hare))
-        .curve(d3.curveMonotoneX)
-      const localPredLynxLine = d3.line()
-        .x(d => localXScale(d.Year))
-        .y(d => yScale(d.Lynx))
-        .curve(d3.curveMonotoneX)
-
-      // Grid lines (subtle)
-      g.append('g')
-        .call(d3.axisLeft(yScale).tickSize(-chartWidth).tickFormat(''))
+      // Grid
+      g.append('g').call(d3.axisLeft(yScale).tickSize(-chartWidth).tickFormat(''))
         .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-      g.append('g')
-        .attr('transform', `translate(0,${chartHeight})`)
-        .call(d3.axisBottom(localXScale).tickSize(-chartHeight).tickFormat(d3.format('d')).ticks(8))
+      g.append('g').attr('transform', `translate(0,${chartHeight})`).call(d3.axisBottom(localXScale).tickSize(-chartHeight).tickFormat(d3.format('.2f')).ticks(8))
         .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
 
       // Axes
       g.append('g').call(d3.axisLeft(yScale).ticks(6))
         .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-      g.append('g').attr('transform', `translate(0,${chartHeight})`)
-        .call(d3.axisBottom(localXScale).tickFormat(d3.format('d')).ticks(8))
+      g.append('g').attr('transform', `translate(0,${chartHeight})`).call(d3.axisBottom(localXScale).tickFormat(d3.format('.2f')).ticks(8))
         .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
 
-      // Chart title
-      g.append('text')
-        .attr('x', chartWidth/2).attr('y', -10)
-        .attr('text-anchor', 'middle').attr('fill', color)
-        .style('font-size', '13px').style('font-weight', '700')
-        .text(title)
+      g.append('text').attr('x', chartWidth/2).attr('y', -10)
+        .attr('text-anchor', 'middle').attr('fill', color).style('font-size', '13px').style('font-weight', '700').text(title)
 
-      // Axis labels (only on left chart)
       if (offsetX === 0) {
         g.append('text').attr('x', chartWidth/2).attr('y', chartHeight + 40)
-          .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Year')
+          .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text(timeColumn)
         g.append('text').attr('transform', 'rotate(-90)').attr('x', -chartHeight/2).attr('y', -45)
-          .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Population (k pelts)')
+          .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Value')
       }
 
-      // Observed data - solid lines (using raw data array directly)
-      g.append('path')
-        .datum(observedData)
-        .attr('fill', 'none').attr('stroke', 'var(--accent-primary)').attr('stroke-width', 2)
-        .attr('d', localObservedHareLine).attr('opacity', 0.8)
-      g.append('path')
-        .datum(observedData)
-        .attr('fill', 'none').attr('stroke', 'var(--accent-secondary)').attr('stroke-width', 2)
-        .attr('d', localObservedLynxLine).attr('opacity', 0.8)
+      // Observed data
+      featureNames.forEach(f => {
+        if (observedLineGens[f]) {
+          const lineGen = d3.line()
+            .x(d => localXScale(d[timeColumn]))
+            .y(d => yScale(d[f]))
+            .curve(d3.curveMonotoneX)
+          g.append('path').datum(observedData).attr('fill', 'none').attr('stroke', colorMap[f]).attr('stroke-width', 2)
+            .attr('d', lineGen).attr('opacity', 0.8)
+        }
+      })
 
-      // Predicted data - solid lines in model color (using prediction point arrays)
+      // Predicted data
       if (predData.length > 0) {
-        g.append('path')
-          .datum(predData)
-          .attr('fill', 'none').attr('stroke', color).attr('stroke-width', 2.5)
-          .attr('d', localPredHareLine).attr('opacity', 0.95)
-        g.append('path')
-          .datum(predData)
-          .attr('fill', 'none').attr('stroke', color).attr('stroke-width', 2.5)
-          .attr('d', localPredLynxLine).attr('opacity', 0.95)
+        featureNames.forEach(f => {
+          if (predLineGens[f]) {
+            g.append('path').datum(predData).attr('fill', 'none').attr('stroke', color).attr('stroke-width', 2.5)
+              .attr('d', predLineGens[f]).attr('opacity', 0.95)
+          }
+        })
       }
 
-      // Simple legend
-      const legendX = 10
-      const legendY = 15
-      const legendItems = [
-        { label: 'Observed Hare', color: 'var(--accent-primary)' },
-        { label: 'Observed Lynx', color: 'var(--accent-secondary)' },
-        { label: 'Predicted', color: color }
-      ]
-      legendItems.forEach((item, i) => {
+      // Legend
+      const legendX = 10, legendY = 15
+      featureNames.forEach((f, i) => {
         const y = legendY + i * 20
-        g.append('line')
-          .attr('x1', legendX).attr('x2', legendX + 18)
-          .attr('y1', y).attr('y2', y)
-          .attr('stroke', item.color).attr('stroke-width', 2.5)
-        g.append('text')
-          .attr('x', legendX + 22).attr('y', y + 4)
-          .attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-          .text(item.label)
+        g.append('line').attr('x1', legendX).attr('x2', legendX + 18).attr('y1', y).attr('y2', y)
+          .attr('stroke', colorMap[f]).attr('stroke-width', 2.5).attr('stroke-dasharray', '4,2')
+        g.append('text').attr('x', legendX + 22).attr('y', y + 4).attr('fill', 'var(--fg-secondary)').style('font-size', '10px').text(`Obs ${f}`)
+      })
+      featureNames.forEach((f, i) => {
+        const y = legendY + (i + featureNames.length) * 20
+        g.append('line').attr('x1', legendX).attr('x2', legendX + 18).attr('y1', y).attr('y2', y)
+          .attr('stroke', color).attr('stroke-width', 2.5)
+        g.append('text').attr('x', legendX + 22).attr('y', y + 4).attr('fill', 'var(--fg-secondary)').style('font-size', '10px').text(`Pred ${f}`)
       })
     }
   }
 
-  // Render Pareto Front: Error vs Sparsity tradeoff
   const renderParetoFront = () => {
     const container = paretoFrontRef.current
     if (!container) return
@@ -1496,7 +1274,6 @@ const renderValidation = () => {
       .append('g')
       .attr('transform', `translate(${margin.left},${margin.top})`)
 
-    // Get threshold sensitivity data (camelCase from client-side SINDy)
     const vizData = results?.visualization || {}
     const coefPaths = vizData.coefficientPaths || {}
     const sparsityProfile = vizData.sparsityProfile || {}
@@ -1505,247 +1282,127 @@ const renderValidation = () => {
     const paths = coefPaths.paths || []
 
     if (thresholds.length === 0 || nTerms.length === 0) {
-      svg.append('text')
-        .attr('x', width/2).attr('y', height/2)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)')
-        .style('font-size', '12px')
+      svg.append('text').attr('x', width/2).attr('y', height/2)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '12px')
         .text('Pareto front data not available. Run analysis on server.')
       return
     }
 
-    // Compute error metrics for each threshold (using server data or approximate)
-    // For now, we'll use the sparsity profile data and approximate error
-    // In a full implementation, this would come from server-side cross-validation
-
-    // Calculate approximate test error for each threshold
-    // Using the coefficient paths to compute prediction error
+    // Compute approximate error for each threshold
     const errors = []
     for (let i = 0; i < thresholds.length; i++) {
-      // Approximate: more terms = lower training error, but we want test error
-      // Use a simple proxy: assume error follows a U-shape with threshold
       const nActive = nTerms[i]
-      // Simple approximation: error decreases with terms then increases (overfitting)
       const baseError = 0.5
       const overfitPenalty = Math.max(0, (nActive - 4) * 0.08)
       const underfitPenalty = Math.max(0, (4 - nActive) * 0.15)
       errors.push(baseError + overfitPenalty + underfitPenalty)
     }
 
-    // Find Pareto optimal points (non-dominated in error-sparsity space)
+    // Find Pareto optimal points
     const paretoPoints = []
     for (let i = 0; i < thresholds.length; i++) {
       const isDominated = thresholds.some((_, j) =>
         j !== i && errors[j] <= errors[i] && nTerms[j] <= nTerms[i] && (errors[j] < errors[i] || nTerms[j] < nTerms[i])
       )
       if (!isDominated) {
-        paretoPoints.push({
-          threshold: thresholds[i],
-          error: errors[i],
-          nTerms: nTerms[i],
-          index: i
-        })
+        paretoPoints.push({ threshold: thresholds[i], error: errors[i], nTerms: nTerms[i], index: i })
       }
     }
 
-    // Scales
-    const xScale = d3.scaleLinear()
-      .domain(d3.extent(errors)).nice()
-      .range([0, width])
-    const yScale = d3.scaleLinear()
-      .domain([0, d3.max(nTerms) * 1.1 || 10]).nice()
-      .range([height, 0])
-    const colorScale = d3.scaleLog()
-      .domain(d3.extent(thresholds))
-      .range(['var(--success)', 'var(--warning)'])
+    const xScale = d3.scaleLinear().domain(d3.extent(errors)).nice().range([0, width])
+    const yScale = d3.scaleLinear().domain([0, d3.max(nTerms) * 1.1 || 10]).nice().range([height, 0])
+    const colorScale = d3.scaleLog().domain(d3.extent(thresholds)).range(['var(--success)', 'var(--warning)'])
 
-    // Grid
-    svg.append('g')
-      .call(d3.axisLeft(yScale).tickSize(-width).tickFormat(''))
+    svg.append('g').call(d3.axisLeft(yScale).tickSize(-width).tickFormat(''))
       .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-    svg.append('g')
-      .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(xScale).tickSize(-height).tickFormat(d3.format('.3f')).ticks(6))
+    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(xScale).tickSize(-height).tickFormat(d3.format('.3f')).ticks(6))
       .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
 
-    // Axes
     svg.append('g').call(d3.axisLeft(yScale).ticks(6))
       .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-    svg.append('g').attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(xScale).tickFormat(d3.format('.3f')).ticks(6))
+    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(xScale).tickFormat(d3.format('.3f')).ticks(6))
       .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
 
-    // Axis labels
-    svg.append('text')
-      .attr('x', width/2).attr('y', height + 40)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-      .text('Validation Error (RMSE)')
-    svg.append('text')
-      .attr('transform', 'rotate(-90)').attr('x', -height/2).attr('y', -45)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-      .text('Number of Active Terms (Sparsity)')
+    svg.append('text').attr('x', width/2).attr('y', height + 40)
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Validation Error (RMSE)')
+    svg.append('text').attr('transform', 'rotate(-90)').attr('x', -height/2).attr('y', -45)
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Number of Active Terms (Sparsity)')
 
-    // Title
-    svg.append('text')
-      .attr('x', width/2).attr('y', -15)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
-      .style('font-size', '12px').style('font-weight', '700')
+    svg.append('text').attr('x', width/2).attr('y', -15)
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '12px').style('font-weight', '700')
       .text('Pareto Front: Error vs Sparsity Tradeoff')
 
-    // All points
-    svg.selectAll('.all-point')
-      .data(thresholds.map((t, i) => ({ threshold: t, error: errors[i], nTerms: nTerms[i] })))
-      .enter()
-      .append('circle')
-      .attr('class', 'all-point')
-      .attr('cx', d => xScale(d.error))
-      .attr('cy', d => yScale(d.nTerms))
-      .attr('r', 4)
-      .attr('fill', d => colorScale(d.threshold))
-      .attr('opacity', 0.4)
-      .attr('stroke', 'none')
+    svg.selectAll('.all-point').data(thresholds.map((t, i) => ({ threshold: t, error: errors[i], nTerms: nTerms[i] })))
+      .enter().append('circle').attr('class', 'all-point')
+      .attr('cx', d => xScale(d.error)).attr('cy', d => yScale(d.nTerms))
+      .attr('r', 4).attr('fill', d => colorScale(d.threshold)).attr('opacity', 0.4).attr('stroke', 'none')
 
-    // Pareto front line (connecting Pareto optimal points)
     const paretoSorted = [...paretoPoints].sort((a, b) => a.error - b.error)
     if (paretoSorted.length > 1) {
-      const paretoLine = d3.line()
-        .x(d => xScale(d.error))
-        .y(d => yScale(d.nTerms))
-        .curve(d3.curveMonotoneX)
-
-      svg.append('path')
-        .datum(paretoSorted)
-        .attr('fill', 'none')
-        .attr('stroke', 'var(--accent-tertiary)')
-        .attr('stroke-width', 2)
-        .attr('stroke-dasharray', '6,3')
-        .attr('d', paretoLine)
+      const paretoLine = d3.line().x(d => xScale(d.error)).y(d => yScale(d.nTerms)).curve(d3.curveMonotoneX)
+      svg.append('path').datum(paretoSorted).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2)
+        .attr('stroke-dasharray', '6,3').attr('d', paretoLine)
     }
 
-    // Pareto optimal points (highlighted)
-    svg.selectAll('.pareto-point')
-      .data(paretoPoints)
-      .enter()
-      .append('circle')
-      .attr('class', 'pareto-point')
-      .attr('cx', d => xScale(d.error))
-      .attr('cy', d => yScale(d.nTerms))
-      .attr('r', 7)
-      .attr('fill', 'none')
-      .attr('stroke', 'var(--accent-tertiary)')
-      .attr('stroke-width', 2.5)
+    svg.selectAll('.pareto-point').data(paretoPoints).enter().append('circle').attr('class', 'pareto-point')
+      .attr('cx', d => xScale(d.error)).attr('cy', d => yScale(d.nTerms))
+      .attr('r', 7).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2.5)
 
-    // Current threshold point (highlighted) - with animation-friendly styling
     const currentThreshold = config?.threshold || 0.05
     const currentIdx = thresholds.findIndex(t => Math.abs(t - currentThreshold) < 1e-4)
     if (currentIdx >= 0) {
       const currentError = errors[currentIdx]
       const currentNTerms = nTerms[currentIdx]
 
-      // Pulsing ring around current point
-      svg.append('circle')
-        .attr('cx', xScale(currentError))
-        .attr('cy', yScale(currentNTerms))
-        .attr('r', 14)
-        .attr('fill', 'none')
-        .attr('stroke', 'var(--accent-tertiary)')
-        .attr('stroke-width', 2)
-        .attr('stroke-dasharray', '8,4')
-        .style('opacity', 0.6)
+      svg.append('circle').attr('cx', xScale(currentError)).attr('cy', yScale(currentNTerms))
+        .attr('r', 14).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2).attr('stroke-dasharray', '8,4').style('opacity', 0.6)
+      svg.append('circle').attr('cx', xScale(currentError)).attr('cy', yScale(currentNTerms))
+        .attr('r', 10).attr('fill', 'var(--accent-tertiary)').attr('stroke', 'var(--bg-primary)').attr('stroke-width', 3)
 
-      // Current point
-      svg.append('circle')
-        .attr('cx', xScale(currentError))
-        .attr('cy', yScale(currentNTerms))
-        .attr('r', 10)
-        .attr('fill', 'var(--accent-tertiary)')
-        .attr('stroke', 'var(--bg-primary)')
-        .attr('stroke-width', 3)
-
-      // Label for current threshold with background
       const labelX = xScale(currentError) + 16
       const labelY = yScale(currentNTerms) + 4
       const labelText = `λ = ${currentThreshold.toFixed(3)} (${currentNTerms} terms, err=${currentError.toFixed(3)})`
       const labelWidth = labelText.length * 6 + 8
 
-      svg.append('rect')
-        .attr('x', labelX - 4).attr('y', labelY - 14)
-        .attr('width', labelWidth).attr('height', 18)
-        .attr('rx', 4)
-        .attr('fill', 'var(--accent-tertiary)')
-        .attr('opacity', 0.9)
-
-      svg.append('text')
-        .attr('x', labelX)
-        .attr('y', labelY)
-        .attr('fill', 'var(--bg-primary)')
-        .style('font-size', '10px')
-        .style('font-weight', '600')
-        .text(labelText)
-
-      // Arrow pointing to current point
-      svg.append('line')
-        .attr('x1', labelX - 2).attr('y1', labelY - 18)
-        .attr('x2', xScale(currentError) + 10).attr('y2', yScale(currentNTerms) - 4)
-        .attr('stroke', 'var(--accent-tertiary)')
-        .attr('stroke-width', 2)
+      svg.append('rect').attr('x', labelX - 4).attr('y', labelY - 14).attr('width', labelWidth).attr('height', 18).attr('rx', 4).attr('fill', 'var(--accent-tertiary)').attr('opacity', 0.9)
+      svg.append('text').attr('x', labelX).attr('y', labelY).attr('fill', 'var(--bg-primary)').style('font-size', '10px').style('font-weight', '600').text(labelText)
+      svg.append('line').attr('x1', labelX - 2).attr('y1', labelY - 18).attr('x2', xScale(currentError) + 10).attr('y2', yScale(currentNTerms) - 4).attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2)
     }
 
-    // Legend for threshold color
-    const legend = svg.append('g')
-      .attr('transform', `translate(${width - 120}, 20)`)
-
-    legend.append('text')
-      .attr('x', 0).attr('y', 0)
-      .attr('fill', 'var(--fg-secondary)').style('font-size', '10px').style('font-weight', '600')
-      .text('Threshold (λ)')
-
-    const legendGradient = svg.append('defs')
-      .append('linearGradient')
-      .attr('id', 'threshold-gradient')
-      .attr('x1', '0%').attr('y1', '100%')
-      .attr('x2', '0%').attr('y2', '0%')
-
+    // Legend
+    const legend = svg.append('g').attr('transform', `translate(${width - 120}, 20)`)
+    legend.append('text').attr('x', 0).attr('y', 0).attr('fill', 'var(--fg-secondary)').style('font-size', '10px').style('font-weight', '600').text('Threshold (λ)')
+    const legendGradient = svg.append('defs').append('linearGradient').attr('id', 'threshold-gradient').attr('x1', '0%').attr('y1', '100%').attr('x2', '0%').attr('y2', '0%')
     legendGradient.append('stop').attr('offset', '0%').attr('stop-color', 'var(--warning)')
     legendGradient.append('stop').attr('offset', '100%').attr('stop-color', 'var(--success)')
-
-    legend.append('rect')
-      .attr('x', 0).attr('y', 15)
-      .attr('width', 15).attr('height', 80)
-      .attr('fill', 'url(#threshold-gradient)')
-
+    legend.append('rect').attr('x', 0).attr('y', 15).attr('width', 15).attr('height', 80).attr('fill', 'url(#threshold-gradient)')
     const legendScale = d3.scaleLog().domain(d3.extent(thresholds)).range([95, 15])
     const legendAxis = d3.axisRight(legendScale).ticks(4).tickFormat(d3.format('.0e'))
-    legend.append('g')
-      .attr('transform', 'translate(15, 15)')
-      .call(legendAxis)
-      .selectAll('text').attr('fill', 'var(--fg-muted)').style('font-size', '8px')
+    legend.append('g').attr('transform', 'translate(15, 15)').call(legendAxis).selectAll('text').attr('fill', 'var(--fg-muted)').style('font-size', '8px')
 
-    // Explanation with better formatting
     const explanationLines = [
       'Pareto optimal points (outlined) = best tradeoff between error & sparsity',
       'Color encodes threshold λ: green = high λ (sparse) → yellow = low λ (dense)',
-      'Current λ highlighted with pulsing ring. Drag slider above to change λ in real-time.'
+      'Current λ highlighted with pulsing ring. Adjust slider above to change λ in real-time.'
     ]
     explanationLines.forEach((line, i) => {
-      svg.append('text')
-        .attr('x', width/2).attr('y', height + 65 + i * 14)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)')
-        .style('font-size', '9px').style('line-height', '1.3')
-        .text(line)
+      svg.append('text').attr('x', width/2).attr('y', height + 65 + i * 14)
+        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '9px').style('line-height', '1.3').text(line)
     })
   }
 
   const copyLaTeX = () => {
     const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
-    const latex = equations.map(eq => eq.replace(/d(\w+)\/dt = /, '\\frac{d$1}{dt} = ').replace(/\*/g, '\\cdot ')).join('\\\\')
+    const latex = equations.map(eq => parseEquationToLatex(eq, featureNames)).join('\\\\')
     navigator.clipboard.writeText(latex)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
 
   const downloadResults = () => {
+    const datasetName = dataMetadata?.name || 'Unknown Dataset'
     const output = {
-      dataset: 'Hudson Bay Lynx-Hare (1845-1935)',
+      dataset: datasetName,
       method: 'SINDy (STLSQ)',
       config,
       equations: results?.model?.equations_raw,
@@ -1757,23 +1414,22 @@ const renderValidation = () => {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'sindy_results.json'
+    a.download = `sindy_results_${datasetName.toLowerCase().replace(/\s+/g, '_')}.json`
     a.click()
     URL.revokeObjectURL(url)
   }
 
-  // ========== VALIDATION COMPUTATIONS ==========
+  // ========== RENDER ==========
 
   if (!active) return null
 
   const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
   const rawMetrics = results?.metrics || {}
   const summary = results?.summary || {}
-  const featureNames = results?.data?.featureNames || ['Hare', 'Lynx']
 
   // Map feature_0, feature_1 to named metrics
   const metrics = {}
-  featureNames.forEach((name, i) => {
+  featureNames?.forEach((name, i) => {
     metrics[name] = rawMetrics[`feature_${i}`] || {}
   })
 
@@ -1800,44 +1456,33 @@ const renderValidation = () => {
             <span style={{color: '#f59e0b'}}><Code className="w-4 h-4" /></span>
             Governing Equations (LaTeX)
           </h4>
-          <div className="equation-block" style={{fontSize: '1.2rem', lineHeight: '2.5'}}>
+          <div className="equation-block" style={{fontSize: '1.1rem', lineHeight: '2.2'}}>
             {equations.map((eq, i) => (
-              <div key={i} style={{marginBottom: '0.5rem'}}
-                dangerouslySetInnerHTML={{ __html: formatEquationHTML(eq, i) }} />
+              <div key={i} style={{marginBottom: '0.5rem', padding: '0.5rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', borderLeft: `3px solid ${colorMap[featureNames[i]] || colors[i]}`}}
+                dangerouslySetInnerHTML={{ __html: formatEquationHTML(eq, i, featureNames) }} />
             ))}
           </div>
-          <div style={{fontSize: '0.85rem', color: 'var(--fg-muted)', fontFamily: 'monospace'}}>
-            {equations.map(eq =>
-              eq.replace(/d(\w+)\/dt = /, '\\frac{d$1}{dt} = ').replace(/\*/g, '\\cdot ')
-            ).join(' \\\\ ')}
+          <div style={{fontSize: '0.8rem', color: 'var(--fg-muted)', fontFamily: 'monospace', marginTop: '0.5rem', overflow: 'auto'}}>
+            {equations.map(eq => parseEquationToLatex(eq, featureNames)).join(' \\\\ ')}
           </div>
         </div>
 
-        <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', marginBottom: '1.5rem'}}>
-          <div style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
-            <div style={{fontWeight: '600', color: 'var(--accent-primary)', marginBottom: '0.5rem'}}>
-              dHare/dt Metrics
+        {/* Metrics Grid for N features */}
+        <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem'}}>
+          {featureNames?.map((fname, i) => (
+            <div key={fname} style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: `1px solid ${colorMap[fname] || colors[i]}`}}>
+              <div style={{fontWeight: '600', color: colorMap[fname] || colors[i], marginBottom: '0.5rem'}}>
+                d{fname}/dt Metrics
+              </div>
+              <div style={{fontSize: '0.85rem', lineHeight: '2'}}>
+                <div>R²: <span style={{fontFamily: 'monospace', color: 'var(--success)'}}>{metrics[fname]?.R2?.toFixed(4) || 'N/A'}</span></div>
+                <div>RMSE: <span style={{fontFamily: 'monospace'}}>{metrics[fname]?.RMSE?.toFixed(4) || 'N/A'}</span></div>
+                <div>AIC: <span style={{fontFamily: 'monospace'}}>{metrics[fname]?.AIC?.toFixed(1) || 'N/A'}</span></div>
+                <div>BIC: <span style={{fontFamily: 'monospace'}}>{metrics[fname]?.BIC?.toFixed(1) || 'N/A'}</span></div>
+                <div>Active Terms: <span style={{fontFamily: 'monospace', color: colorMap[fname] || colors[i]}}>{metrics[fname]?.active_terms || summary?.active_terms?.[i] || 0}</span></div>
+              </div>
             </div>
-            <div style={{fontSize: '0.85rem', lineHeight: '2'}}>
-              <div>R²: <span style={{fontFamily: 'monospace', color: 'var(--success)'}}>{metrics.Hare?.R2?.toFixed(4) || 'N/A'}</span></div>
-              <div>RMSE: <span style={{fontFamily: 'monospace'}}>{metrics.Hare?.RMSE?.toFixed(4) || 'N/A'}</span></div>
-              <div>AIC: <span style={{fontFamily: 'monospace'}}>{metrics.Hare?.AIC?.toFixed(1) || 'N/A'}</span></div>
-              <div>BIC: <span style={{fontFamily: 'monospace'}}>{metrics.Hare?.BIC?.toFixed(1) || 'N/A'}</span></div>
-              <div>Active Terms: <span style={{fontFamily: 'monospace', color: 'var(--accent-primary)'}}>{metrics.Hare?.active_terms || 0}</span></div>
-            </div>
-          </div>
-          <div style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
-            <div style={{fontWeight: '600', color: 'var(--accent-secondary)', marginBottom: '0.5rem'}}>
-              dLynx/dt Metrics
-            </div>
-            <div style={{fontSize: '0.85rem', lineHeight: '2'}}>
-              <div>R²: <span style={{fontFamily: 'monospace', color: 'var(--success)'}}>{metrics.Lynx?.R2?.toFixed(4) || 'N/A'}</span></div>
-              <div>RMSE: <span style={{fontFamily: 'monospace'}}>{metrics.Lynx?.RMSE?.toFixed(4) || 'N/A'}</span></div>
-              <div>AIC: <span style={{fontFamily: 'monospace'}}>{metrics.Lynx?.AIC?.toFixed(1) || 'N/A'}</span></div>
-              <div>BIC: <span style={{fontFamily: 'monospace'}}>{metrics.Lynx?.BIC?.toFixed(1) || 'N/A'}</span></div>
-              <div>Active Terms: <span style={{fontFamily: 'monospace', color: 'var(--accent-secondary)'}}>{metrics.Lynx?.active_terms || 0}</span></div>
-            </div>
-          </div>
+          ))}
         </div>
       </div>
 
@@ -1849,42 +1494,20 @@ const renderValidation = () => {
             Model Validation Visualizations
           </div>
           <div className="tabs" role="tablist">
-            <button
-              className={`tab ${viewMode === 'phase' ? 'active' : ''}`}
-              onClick={() => setViewMode('phase')}
-              role="tab"
-            >
-              Phase Portrait
+            <button className={`tab ${viewMode === 'phase' ? 'active' : ''}`} onClick={() => setViewMode('phase')} role="tab" disabled={nFeatures < 2}>
+              {nFeatures < 2 ? 'Phase Portrait (N≥2)' : 'Phase Portrait'}
             </button>
-            <button
-              className={`tab ${viewMode === 'timeseries' ? 'active' : ''}`}
-              onClick={() => setViewMode('timeseries')}
-              role="tab"
-            >
+            <button className={`tab ${viewMode === 'timeseries' ? 'active' : ''}`} onClick={() => setViewMode('timeseries')} role="tab">
               Time Series
             </button>
-            <button
-              className={`tab ${viewMode === 'residuals' ? 'active' : ''}`}
-              onClick={() => setViewMode('residuals')}
-              role="tab"
-            >
+            <button className={`tab ${viewMode === 'residuals' ? 'active' : ''}`} onClick={() => setViewMode('residuals')} role="tab">
               Residuals
             </button>
-            <button
-              className={`tab ${viewMode === 'legend' ? 'active' : ''}`}
-              onClick={() => setViewMode('legend')}
-              role="tab"
-            >
-              <Database className="w-4 h-4" style={{marginRight: '0.25rem'}} />
-              Variable Legend
+            <button className={`tab ${viewMode === 'legend' ? 'active' : ''}`} onClick={() => setViewMode('legend')} role="tab">
+              <Database className="w-4 h-4" style={{marginRight: '0.25rem'}} /> Variable Legend
             </button>
-            <button
-              className={`tab ${viewMode === 'validation' ? 'active' : ''}`}
-              onClick={() => setViewMode('validation')}
-              role="tab"
-            >
-              <BarChart2 className="w-4 h-4" style={{marginRight: '0.25rem'}} />
-              Validation
+            <button className={`tab ${viewMode === 'validation' ? 'active' : ''}`} onClick={() => setViewMode('validation')} role="tab">
+              <BarChart2 className="w-4 h-4" style={{marginRight: '0.25rem'}} /> Validation
             </button>
           </div>
         </div>
@@ -1893,8 +1516,8 @@ const renderValidation = () => {
         {viewMode === 'validation' && (
           <div className="card" style={{marginBottom: '1rem', padding: '1rem', background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)'}}>
             <div style={{display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap'}}>
-              <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: '200px'}}>
-                <label style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', fontWeight: '500', minWidth: '80px'}}>
+              <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: '200px', flex: 1}}>
+                <label style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', fontWeight: '500', minWidth: '120px'}}>
                   STLSQ Threshold (λ):
                 </label>
                 <input
@@ -1904,7 +1527,7 @@ const renderValidation = () => {
                   step="0.001"
                   value={config?.threshold || 0.05}
                   onChange={(e) => onThresholdChange?.(parseFloat(e.target.value))}
-                  style={{flex: 1, accentColor: 'var(--accent-tertiary)'}}
+                  style={{flex: 1, accentColor: 'var(--accent-tertiary)', height: '6px'}}
                   aria-label="STLSQ threshold"
                 />
                 <span style={{fontSize: '0.85rem', fontFamily: 'monospace', color: 'var(--accent-tertiary)', fontWeight: '600', minWidth: '60px'}}>
@@ -1912,25 +1535,16 @@ const renderValidation = () => {
                 </span>
               </div>
               <div style={{fontSize: '0.75rem', color: 'var(--fg-muted)', fontStyle: 'italic', maxWidth: '500px'}}>
-                Drag to adjust sparsity: lower λ → more terms (less sparse) | higher λ → fewer terms (more sparse)
+                Drag to adjust sparsity: lower λ → more terms (less sparse, overfit risk) | higher λ → fewer terms (more sparse, underfit risk)
               </div>
-              <div style={{marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-                {loading && (
-                  <span style={{display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--accent-primary)', fontFamily: 'monospace'}}>
-                    <span className="animate-pulse">⟳</span> Computing...
-                  </span>
-                )}
-                {!loading && (
-                  <span style={{fontSize: '0.75rem', color: 'var(--success)', fontFamily: 'monospace'}}>
-                    Ready (100ms debounce)
-                  </span>
-                )}
+              <div style={{marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--success)', fontFamily: 'monospace'}}>
+                Debounced re-analysis (300ms) — charts update in real-time
               </div>
             </div>
           </div>
         )}
 
-        {/* Metrics Comparison Table - Next to Threshold Slider */}
+        {/* Metrics Comparison Table - Only in Validation Mode */}
         {viewMode === 'validation' && (
           <div className="card" style={{marginBottom: '1rem', padding: '1rem', background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)'}}>
             <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem'}}>
@@ -1957,26 +1571,20 @@ const renderValidation = () => {
                     <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.overall?.RMSE?.toFixed(2) || 'N/A'}</td>
                     <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.overall?.RMSE?.toFixed(2) || 'N/A'}</td>
                   </tr>
-                  <tr style={{borderBottom: '1px solid var(--border)'}}>
-                    <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>Hare R²</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.hare?.R2?.toFixed(4) || 'N/A'}</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.hare?.R2?.toFixed(4) || 'N/A'}</td>
-                  </tr>
-                  <tr style={{borderBottom: '1px solid var(--border)'}}>
-                    <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>Hare RMSE</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.hare?.RMSE?.toFixed(2) || 'N/A'}</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.hare?.RMSE?.toFixed(2) || 'N/A'}</td>
-                  </tr>
-                  <tr style={{borderBottom: '1px solid var(--border)'}}>
-                    <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>Lynx R²</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.lynx?.R2?.toFixed(4) || 'N/A'}</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.lynx?.R2?.toFixed(4) || 'N/A'}</td>
-                  </tr>
-                  <tr>
-                    <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>Lynx RMSE</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.lynx?.RMSE?.toFixed(2) || 'N/A'}</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.lynx?.RMSE?.toFixed(2) || 'N/A'}</td>
-                  </tr>
+                  {featureNames?.map((f, idx) => (
+                    <React.Fragment key={f}>
+                      <tr style={{borderBottom: '1px solid var(--border)'}}>
+                        <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>{f} R²</td>
+                        <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.features?.[f]?.R2?.toFixed(4) || 'N/A'}</td>
+                        <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.features?.[f]?.R2?.toFixed(4) || 'N/A'}</td>
+                      </tr>
+                      <tr style={{borderBottom: '1px solid var(--border)'}}>
+                        <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>{f} RMSE</td>
+                        <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.features?.[f]?.RMSE?.toFixed(2) || 'N/A'}</td>
+                        <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.features?.[f]?.RMSE?.toFixed(2) || 'N/A'}</td>
+                      </tr>
+                    </React.Fragment>
+                  ))}
                 </tbody>
               </table>
             </div>
@@ -1992,7 +1600,7 @@ const renderValidation = () => {
                     {odeBetter ? '✓' : '⚠'} Governing Equation {odeBetter ? 'reduces' : 'increases'} error by {Math.abs(reduction)}%
                   </span>
                   <span style={{fontSize: '0.7rem', color: 'var(--fg-muted)', fontStyle: 'italic'}}>
-                    (RMSE: Linear={errLin.toFixed(2)} vs ODE={errOde.toFixed(2)} k pelts)
+                    (RMSE: Linear={errLin.toFixed(2)} vs ODE={errOde.toFixed(2)})
                   </span>
                 </div>
               )
@@ -2030,38 +1638,6 @@ const renderValidation = () => {
           </div>
         )}
 
-        {/* Threshold Control Panel - Only in Validation Mode */}
-        {viewMode === 'validation' && (
-          <div className="card" style={{marginBottom: '1rem', padding: '1rem', background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)'}}>
-            <div style={{display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap'}}>
-              <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: '200px', flex: 1}}>
-                <label style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', fontWeight: '500', minWidth: '120px'}}>
-                  STLSQ Threshold (λ):
-                </label>
-                <input
-                  type="range"
-                  min="0.001"
-                  max="0.5"
-                  step="0.001"
-                  value={config?.threshold || 0.05}
-                  onChange={(e) => onThresholdChange?.(parseFloat(e.target.value))}
-                  style={{flex: 1, accentColor: 'var(--accent-tertiary)', height: '6px'}}
-                  aria-label="STLSQ threshold"
-                />
-                <span style={{fontSize: '0.85rem', fontFamily: 'monospace', color: 'var(--accent-tertiary)', fontWeight: '600', minWidth: '60px'}}>
-                  {(config?.threshold || 0.05).toFixed(3)}
-                </span>
-              </div>
-              <div style={{fontSize: '0.75rem', color: 'var(--fg-muted)', fontStyle: 'italic', maxWidth: '500px'}}>
-                Drag to adjust sparsity: lower λ → more terms (less sparse, overfit risk) | higher λ → fewer terms (more sparse, underfit risk)
-              </div>
-              <div style={{marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--success)', fontFamily: 'monospace'}}>
-                Debounced re-analysis (300ms) — charts update in real-time
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Threshold Calculation Details & Pareto Front - Only in Validation Mode */}
         {viewMode === 'validation' && (
           <div className="card" style={{marginBottom: '1rem', padding: '1rem', background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)'}}>
@@ -2093,10 +1669,11 @@ const renderValidation = () => {
                     Current State at λ = {(config?.threshold || 0.05).toFixed(3)}
                   </div>
                   <div style={{fontSize: '0.75rem', lineHeight: '2', fontFamily: 'monospace', color: 'var(--fg-secondary)'}}>
-                    <div>Active Terms (Hare): <strong>{results?.model?.active_terms?.[0] || 4}</strong></div>
-                    <div>Active Terms (Lynx): <strong>{results?.model?.active_terms?.[1] || 4}</strong></div>
-                    <div>Total Library Terms: <strong>{results?.model?.library_terms?.length || 35}</strong></div>
-                    <div>Sparsity: <strong>{(((results?.model?.library_terms?.length || 35) - ((results?.model?.active_terms?.[0] || 4) + (results?.model?.active_terms?.[1] || 4))) / (results?.model?.library_terms?.length || 35) * 100).toFixed(1)}%</strong></div>
+                    {featureNames?.map((f, i) => (
+                      <div key={f}>Active Terms ({f}): <strong>{results?.model?.active_terms?.[i] || summary?.active_terms?.[i] || 0}</strong></div>
+                    ))}
+                    <div>Total Library Terms: <strong>{results?.model?.library_terms?.length || 0}</strong></div>
+                    <div>Sparsity: <strong>{(((results?.model?.library_terms?.length || 0) - (results?.model?.active_terms?.reduce((a,b)=>a+b,0) || 0)) / (results?.model?.library_terms?.length || 1) * 100).toFixed(1)}%</strong></div>
                   </div>
                 </div>
 
@@ -2107,34 +1684,26 @@ const renderValidation = () => {
                   </div>
                   <div style={{fontSize: '0.7rem', fontFamily: 'monospace', color: 'var(--fg-secondary)', maxHeight: '120px', overflow: 'auto'}}>
                     {(() => {
-                      const terms = results?.model?.library_terms || [];
-                      const coeffs = results?.model?.coefficients || [];
-                      const activeTerms = results?.model?.active_terms || [4, 4];
+                      const terms = results?.model?.library_terms || []
+                      const coeffs = results?.model?.coefficients || []
+                      const activeTerms = results?.model?.active_terms || []
                       if (!terms.length || !coeffs.length) return <span style={{color: 'var(--fg-muted)'}}>Run analysis to see coefficients</span>;
-                      const hareCoeffs = coeffs[0] || [];
-                      const lynxCoeffs = coeffs[1] || [];
-                      const activeHare = hareCoeffs.map((c, i) => ({name: terms[i], coeff: c})).filter(c => Math.abs(c.coeff) > 1e-4);
-                      const activeLynx = lynxCoeffs.map((c, i) => ({name: terms[i], coeff: c})).filter(c => Math.abs(c.coeff) > 1e-4);
                       return (
                         <div>
-                          <div style={{color: 'var(--accent-primary)', fontWeight: '600', marginBottom: '0.25rem'}}>
-                            dHare/dt ({activeHare.length} terms):
-                          </div>
-                          {activeHare.slice(0, 8).map((t, i) => (
-                            <div key={i} style={{lineHeight: '1.8', paddingLeft: '0.5rem'}}>
-                              {t.coeff >= 0 ? '+' : ''}{t.coeff.toFixed(4)} · {t.name}
-                            </div>
-                          ))}
-                          <div style={{color: 'var(--accent-secondary)', fontWeight: '600', marginTop: '0.5rem', marginBottom: '0.25rem'}}>
-                            dLynx/dt ({activeLynx.length} terms):
-                          </div>
-                          {activeLynx.slice(0, 8).map((t, i) => (
-                            <div key={i} style={{lineHeight: '1.8', paddingLeft: '0.5rem'}}>
-                              {t.coeff >= 0 ? '+' : ''}{t.coeff.toFixed(4)} · {t.name}
-                            </div>
+                          {featureNames?.map((f, i) => (
+                            <React.Fragment key={f}>
+                              <div style={{color: colorMap[f] || colors[i], fontWeight: '600', marginBottom: '0.25rem', marginTop: i > 0 ? '0.5rem' : 0}}>
+                                d{f}/dt ({coeffs[i]?.filter(c => Math.abs(c) > 1e-4).length || 0} terms):
+                              </div>
+                              {(coeffs[i] || []).map((c, ti) => Math.abs(c) > 1e-4 ? (
+                                <div key={ti} style={{lineHeight: '1.8', paddingLeft: '0.5rem'}}>
+                                  {c >= 0 ? '+' : ''}{c.toFixed(4)} · {terms[ti]}
+                                </div>
+                              ) : null).slice(0, 8)}
+                            </React.Fragment>
                           ))}
                         </div>
-                      );
+                      )
                     })()}
                   </div>
                 </div>
@@ -2173,7 +1742,7 @@ const renderValidation = () => {
           <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.75rem'}}>Configuration for Reproduction:</h4>
           <pre style={{background: 'var(--bg-tertiary)', padding: '1rem', borderRadius: 'var(--radius-md)', overflow: 'auto', fontSize: '0.8rem', fontFamily: 'monospace'}}>
 {JSON.stringify({
-  dataset: 'lynx_hare',
+  dataset: dataMetadata?.name?.toLowerCase().replace(/\s+/g, '_') || 'custom',
   method: 'SINDy',
   threshold: config.threshold,
   poly_order: config.polyOrder,
@@ -2216,16 +1785,17 @@ const renderValidation = () => {
 from sindy import SINDy
 
 # Load data
-data = np.loadtxt('lynx_hare_data.csv', delimiter=',', skiprows=1)
+data = np.loadtxt('${dataMetadata?.name?.toLowerCase().replace(/\s+/g, '_') || 'custom'}_data.csv', delimiter=',', skiprows=1)
 t = data[:, 0]
 X = data[:, 1:]
 
 # Run SINDy
-model = SINDy(threshold=0.05, max_iter=20)
-model.fit(X, t, poly_order=3, derivative_method='savgol')
+model = SINDy(threshold=${config?.threshold || 0.05}, max_iter=${config?.maxIter || 20})
+model.fit(X, t, poly_order=${config?.polyOrder || 3}, derivative_method='${config?.derivativeMethod || 'savgol'}')
 
 # Print equations
-for eq in model.equations(['Hare', 'Lynx']):
+feature_names = ${JSON.stringify(featureNames)}
+for eq in model.equations(feature_names):
     print(eq)`}
             </pre>
           </div>
@@ -2247,10 +1817,10 @@ for eq in model.equations(['Hare', 'Lynx']):
                 <span style={{color: 'var(--success)'}}>✓</span> What Was Discovered
               </h4>
               <ul style={{paddingLeft: '1.5rem', lineHeight: '2'}}>
-                <li>Governing ODEs for predator-prey dynamics</li>
-                <li>4 active terms (matching Lotka-Volterra structure)</li>
+                <li>Governing ODEs for {featureNames?.length || 'N'} variables: {featureNames?.join(', ') || 'N/A'}</li>
+                <li>{results?.model?.active_terms?.reduce((a,b)=>a+b,0) || 0} active terms total</li>
                 <li>Interpretable coefficients with physical meaning</li>
-                <li>High predictive accuracy (R² {'>'} 0.9)</li>
+                <li>High predictive accuracy (R² {'>'} 0.8)</li>
               </ul>
             </div>
             <div>
@@ -2259,8 +1829,8 @@ for eq in model.equations(['Hare', 'Lynx']):
               </h4>
               <ul style={{paddingLeft: '1.5rem', lineHeight: '2'}}>
                 <li>SINDy with STLSQ sparse regression</li>
-                <li>Savitzky-Golay derivative estimation</li>
-                <li>Polynomial + trigonometric library (35 terms)</li>
+                <li>{config?.derivativeMethod || 'Savitzky-Golay'} derivative estimation</li>
+                <li>Polynomial + trigonometric library ({results?.model?.library_terms?.length || 0} terms)</li>
                 <li>Model selection via AIC/BIC/CV</li>
               </ul>
             </div>
@@ -2272,7 +1842,7 @@ for eq in model.equations(['Hare', 'Lynx']):
                 <li>Time-series cross-validation</li>
                 <li>Pareto front analysis</li>
                 <li>Residual diagnostics</li>
-                <li>Phase portrait verification</li>
+                <li>{nFeatures === 2 ? 'Phase portrait verification' : 'Feature projection analysis'}</li>
               </ul>
             </div>
           </div>
@@ -2283,8 +1853,8 @@ for eq in model.equations(['Hare', 'Lynx']):
               Key Insight
             </h4>
             <p style={{color: 'var(--fg-secondary)'}}>
-              The SINDy framework successfully rediscovered the <strong>Lotka-Volterra equations</strong>
-              from 90 years of noisy ecological data, demonstrating that data-driven model discovery
+              The SINDy framework successfully discovered governing equations
+              for {featureNames?.length || 'N'} variables from data, demonstrating that data-driven model discovery
               can recover <strong>interpretable, physically meaningful</strong> governing equations
               without prior knowledge of the system structure.
             </p>

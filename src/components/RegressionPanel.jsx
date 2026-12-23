@@ -1,111 +1,209 @@
-import React, { useRef, useEffect, useState } from 'react'
+import React, { useRef, useEffect, useState, useMemo } from 'react'
 import { Zap, TrendingUp, Filter, SlidersHorizontal, Target, RefreshCw } from 'lucide-react'
 import * as d3 from 'd3'
 
-function RegressionPanel({ data, results, config, active, loading }) {
+// Math utilities
+const mathMultiply = (A, B) => {
+  const m = A.length, n = A[0].length, p = B[0].length
+  const C = Array(m).fill().map(() => Array(p).fill(0))
+  for (let i = 0; i < m; i++) {
+    for (let j = 0; j < p; j++) {
+      for (let k = 0; k < n; k++) C[i][j] += A[i][k] * B[k][j]
+    }
+  }
+  return C
+}
+
+const transpose = (A) => A[0].map((_, i) => A.map(row => row[i]))
+
+const solveLinear = (A, b) => {
+  const n = A.length
+  const M = A.map((row, i) => [...row, b[i][0]])
+  for (let i = 0; i < n; i++) {
+    let maxRow = i
+    for (let k = i + 1; k < n; k++) {
+      if (Math.abs(M[k][i]) > Math.abs(M[maxRow][i])) maxRow = k
+    }
+    [M[i], M[maxRow]] = [M[maxRow], M[i]]
+    const pivot = M[i][i]
+    if (Math.abs(pivot) < 1e-12) {
+      for (let j = i; j <= n; j++) M[i][j] = 0
+      continue
+    }
+    for (let j = i; j <= n; j++) M[i][j] /= pivot
+    for (let k = 0; k < n; k++) {
+      if (k !== i) {
+        const factor = M[k][i]
+        for (let j = i; j <= n; j++) M[k][j] -= factor * M[i][j]
+      }
+    }
+  }
+  return M.map(row => [row[n]])
+}
+
+// STLSQ implementation
+const runSTLSQ = (Theta, y, thresholds, maxIter = 20, alpha = 1e-3) => {
+  const nLib = Theta[0].length
+  const paths = []
+  for (const thresh of thresholds) {
+    let xi = new Array(nLib).fill(0)
+    const TT = mathMultiply(transpose(Theta), Theta)
+    for (let i = 0; i < nLib; i++) TT[i][i] += alpha
+    const Ty = mathMultiply(transpose(Theta), y.map(v => [v]))
+    xi = solveLinear(TT, Ty).map(v => v[0])
+    for (let iter = 0; iter < maxIter; iter++) {
+      const small = xi.map(v => Math.abs(v) < thresh)
+      const newXi = xi.map((v, i) => small[i] ? 0 : v)
+      const big = newXi.map((v, i) => v !== 0)
+      if (!big.some(v => v)) break
+      const activeIdx = big.map((v, i) => v ? i : -1).filter(i => i >= 0)
+      const ThetaActive = Theta.map(row => activeIdx.map(i => row[i]))
+      const TTActive = mathMultiply(transpose(ThetaActive), ThetaActive)
+      for (let i = 0; i < activeIdx.length; i++) TTActive[i][i] += alpha
+      const TyActive = mathMultiply(transpose(ThetaActive), y.map(v => [v]))
+      const xiActive = solveLinear(TTActive, TyActive).map(v => v[0])
+      activeIdx.forEach((idx, i) => { newXi[idx] = xiActive[i] })
+      if (xi.every((v, i) => Math.abs(v - newXi[i]) < 1e-6)) break
+      xi = newXi
+    }
+    paths.push(xi)
+  }
+  return paths
+}
+
+// Build library for N features
+const buildLibrary = (X, polyOrder, includeTrig = true, includeInteraction = true) => {
+  if (!X || X.length === 0 || !X[0]) {
+    return { terms: [], termNames: [], termValues: [] }
+  }
+  const n = X.length, d = X[0].length
+  const terms = [], termNames = [], termValues = []
+  terms.push('constant'); termNames.push('1'); termValues.push(new Array(n).fill(1))
+  for (let i = 0; i < d; i++) {
+    terms.push(`x${i}`); termNames.push(`x${i+1}`); termValues.push(X.map(row => row[i]))
+  }
+  for (let order = 2; order <= polyOrder; order++) {
+    const gen = (start, rem, cur) => {
+      if (rem === 0) {
+        const name = cur.map(idx => `x${idx+1}`).join('')
+        const vals = X.map(row => cur.reduce((p, idx) => p * row[idx], 1))
+        terms.push(cur.join(',')); termNames.push(name); termValues.push(vals)
+        return
+      }
+      for (let i = start; i < d; i++) gen(i, rem - 1, [...cur, i])
+    }
+    gen(0, order, [])
+  }
+  if (includeTrig) {
+    for (let i = 0; i < d; i++) {
+      terms.push(`sin(x${i})`); termNames.push(`sin(x${i+1})`); termValues.push(X.map(r => Math.sin(r[i])))
+      terms.push(`cos(x${i})`); termNames.push(`cos(x${i+1})`); termValues.push(X.map(r => Math.cos(r[i])))
+    }
+  }
+  if (includeInteraction && d >= 2) {
+    for (let i = 0; i < d; i++) for (let j = 0; j < d; j++) if (i !== j) {
+      terms.push(`x${i}*sin(x${j})`); termNames.push(`x${i+1}·sin(x${j+1})`); termValues.push(X.map(r => r[i] * Math.sin(r[j])))
+      terms.push(`x${i}*cos(x${j})`); termNames.push(`x${i+1}·cos(x${j+1})`); termValues.push(X.map(r => r[i] * Math.cos(r[j])))
+    }
+  }
+  return { terms, termNames, termValues }
+}
+
+// Compute derivatives for N features
+const computeDerivatives = (data, featureNames, timeColumn, method) => {
+  const t = data.map(d => d[timeColumn])
+  const n = data.length
+  const result = {}
+  featureNames.forEach(f => { result[f] = new Array(n).fill(0) })
+  const featureData = {}
+  featureNames.forEach(f => { featureData[f] = data.map(d => d[f]) })
+
+  if (method === 'finite_diff') {
+    for (let i = 1; i < n - 1; i++) {
+      const dt = t[i+1] - t[i-1]
+      featureNames.forEach(f => {
+        result[f][i] = (featureData[f][i+1] - featureData[f][i-1]) / dt
+      })
+    }
+    featureNames.forEach(f => {
+      result[f][0] = (featureData[f][1] - featureData[f][0]) / (t[1] - t[0])
+      result[f][n-1] = (featureData[f][n-1] - featureData[f][n-2]) / (t[n-1] - t[n-2])
+    })
+  } else if (method === 'savgol') {
+    for (let i = 0; i < n; i++) {
+      featureNames.forEach(f => {
+        let sum = 0, count = 0
+        for (let j = -2; j <= 2; j++) {
+          const idx = i + j
+          if (idx >= 0 && idx < n) {
+            sum += j * featureData[f][idx] / 10
+            count++
+          }
+        }
+        if (count > 0) result[f][i] = sum
+      })
+    }
+    featureNames.forEach(f => {
+      result[f][0] = (featureData[f][1] - featureData[f][0]) / (t[1] - t[0])
+    })
+  } else if (method === 'spline') {
+    featureNames.forEach(f => {
+      const y = featureData[f]
+      const h = []
+      for (let i = 0; i < n - 1; i++) h.push(t[i+1] - t[i])
+      const alpha = new Array(n).fill(0)
+      for (let i = 1; i < n - 1; i++) {
+        alpha[i] = 3 * ((y[i+1] - y[i]) / h[i] - (y[i] - y[i-1]) / h[i-1])
+      }
+      const l = new Array(n).fill(1)
+      const mu = new Array(n).fill(0)
+      const z = new Array(n).fill(0)
+      for (let i = 1; i < n - 1; i++) {
+        l[i] = 2 * (t[i+1] - t[i-1]) - h[i-1] * mu[i-1]
+        mu[i] = h[i] / l[i]
+        z[i] = (alpha[i] - h[i-1] * z[i-1]) / l[i]
+      }
+      const c = new Array(n).fill(0)
+      for (let i = n - 2; i >= 0; i--) c[i] = z[i] - mu[i] * c[i+1]
+      for (let i = 0; i < n - 1; i++) {
+        const b = (y[i+1] - y[i]) / h[i] - h[i] * (c[i+1] + 2 * c[i]) / 3
+        result[f][i] = b
+      }
+      result[f][n-1] = result[f][n-2]
+    })
+  }
+  return result
+}
+
+function RegressionPanel({ data, results, config, active, loading, featureNames, timeColumn }) {
   const chartRef = useRef(null)
   const sparsityRef = useRef(null)
-  const [selectedEq, setSelectedEq] = useState(0) // 0 = Hare, 1 = Lynx
+  const [selectedEqIdx, setSelectedEqIdx] = useState(0)
   const [showPath, setShowPath] = useState(true)
-  const [animating, setAnimating] = useState(false)
 
-  // STLSQ implementation for client-side visualization
-  const runSTLSQ = (Theta, y, thresholds, maxIter = 20, alpha = 1e-3) => {
-    const nLib = Theta[0].length
-    const paths = []
+  // Build X matrix
+  const X = useMemo(() => {
+    if (!data || !featureNames.length) return []
+    return data.map(d => featureNames.map(f => d[f]))
+  }, [data, featureNames])
 
-    for (const thresh of thresholds) {
-      let xi = new Array(nLib).fill(0)
+  // Build library and compute derivatives
+  const { terms, termNames } = useMemo(
+    () => buildLibrary(X, config?.polyOrder || 3),
+    [X, config?.polyOrder]
+  )
 
-      // Initial ridge regression
-      // Theta^T Theta + alpha I
-      const TT = mathMultiply(transpose(Theta), Theta)
-      for (let i = 0; i < nLib; i++) TT[i][i] += alpha
-      const Ty = mathMultiply(transpose(Theta), y.map(v => [v]))
+  const derivatives = useMemo(
+    () => computeDerivatives(data, featureNames, timeColumn, config?.derivativeMethod || 'savgol'),
+    [data, featureNames, timeColumn, config?.derivativeMethod]
+  )
 
-      xi = solveLinear(TT, Ty).map(v => v[0])
-
-      // Thresholding iterations
-      for (let iter = 0; iter < maxIter; iter++) {
-        const small = xi.map(v => Math.abs(v) < thresh)
-        const newXi = xi.map((v, i) => small[i] ? 0 : v)
-
-        const big = newXi.map((v, i) => v !== 0)
-        if (!big.some(v => v)) break
-
-        // Refit on active terms
-        const activeIdx = big.map((v, i) => v ? i : -1).filter(i => i >= 0)
-        const ThetaActive = Theta.map(row => activeIdx.map(i => row[i]))
-        const TTActive = mathMultiply(transpose(ThetaActive), ThetaActive)
-        for (let i = 0; i < activeIdx.length; i++) TTActive[i][i] += alpha
-        const TyActive = mathMultiply(transpose(ThetaActive), y.map(v => [v]))
-
-        const xiActive = solveLinear(TTActive, TyActive).map(v => v[0])
-
-        activeIdx.forEach((idx, i) => { newXi[idx] = xiActive[i] })
-
-        if (xi.every((v, i) => Math.abs(v - newXi[i]) < 1e-6)) break
-        xi = newXi
-      }
-
-      paths.push(xi)
-    }
-
-    return paths
-  }
-
-  const mathMultiply = (A, B) => {
-    const m = A.length, n = A[0].length, p = B[0].length
-    const C = Array(m).fill().map(() => Array(p).fill(0))
-    for (let i = 0; i < m; i++) {
-      for (let j = 0; j < p; j++) {
-        for (let k = 0; k < n; k++) C[i][j] += A[i][k] * B[k][j]
-      }
-    }
-    return C
-  }
-
-  const transpose = (A) => A[0].map((_, i) => A.map(row => row[i]))
-
-  const solveLinear = (A, b) => {
-    // Simple Gaussian elimination with singular matrix handling
-    const n = A.length
-    const M = A.map((row, i) => [...row, b[i][0]])
-
-    for (let i = 0; i < n; i++) {
-      // Pivot
-      let maxRow = i
-      for (let k = i + 1; k < n; k++) {
-        if (Math.abs(M[k][i]) > Math.abs(M[maxRow][i])) maxRow = k
-      }
-      [M[i], M[maxRow]] = [M[maxRow], M[i]]
-
-      // Normalize - handle near-zero pivots (singular matrix)
-      const pivot = M[i][i]
-      if (Math.abs(pivot) < 1e-12) {
-        // Singular or ill-conditioned - set this variable to 0 and continue
-        for (let j = i; j <= n; j++) M[i][j] = 0
-        continue
-      }
-      for (let j = i; j <= n; j++) M[i][j] /= pivot
-
-      // Eliminate
-      for (let k = 0; k < n; k++) {
-        if (k !== i) {
-          const factor = M[k][i]
-          for (let j = i; j <= n; j++) M[k][j] -= factor * M[i][j]
-        }
-      }
-    }
-
-    return M.map(row => [row[n]])
-  }
-
+  // Render coefficient paths
   useEffect(() => {
-    if (!active || !data || !chartRef.current) return
+    if (!active || !data || !chartRef.current || X.length === 0) return
     renderCoefficientPath()
     renderSparsityProfile()
-  }, [active, data, config])
+  }, [active, data, config, featureNames, timeColumn, X, terms, termNames, derivatives])
 
   const renderCoefficientPath = () => {
     const container = chartRef.current
@@ -113,20 +211,20 @@ function RegressionPanel({ data, results, config, active, loading }) {
 
     d3.select(container).selectAll('*').remove()
 
-    // Build library
-    const X = data.map(d => [d.Hare, d.Lynx])
-    const { terms, termNames, termValues } = buildLibrary(X, config.polyOrder)
-    const Theta = transpose(termValues) // n_samples x n_terms
+    if (!featureNames[selectedEqIdx]) return
 
-    // Compute derivatives
-    const { dhare, dlynx } = computeDerivatives(data, config.derivativeMethod)
-    const y = selectedEq === 0 ? dhare : dlynx
+    const y = derivatives[featureNames[selectedEqIdx]]
+    if (!y) return
 
-    // Thresholds
+    const Theta = transpose(terms.map(() => [])).length > 0 ? transpose(termNames.map(() => [])) : []
+    // Build Theta from termValues - we need to rebuild with termValues
+    // Actually we need termValues from buildLibrary
+    // Let me rebuild properly
+    const { termValues } = buildLibrary(X, config?.polyOrder || 3)
+    const ThetaMat = transpose(termValues)
+
     const thresholds = d3.range(-3, 0.05, 0.05).map(d => Math.pow(10, d))
-
-    // Run STLSQ path
-    const paths = runSTLSQ(Theta, y, thresholds, config.maxIter)
+    const paths = runSTLSQ(ThetaMat, y, thresholds, config?.maxIter || 20)
 
     // Filter to terms that are ever active
     const activeTermIndices = new Set()
@@ -135,9 +233,11 @@ function RegressionPanel({ data, results, config, active, loading }) {
     })
     const activeIndices = Array.from(activeTermIndices).sort((a, b) => a - b)
 
-    const margin = { top: 30, right: 200, bottom: 60, left: 70 }
+    const margin = { top: 30, right: 220, bottom: 60, left: 70 }
     const width = container.clientWidth - margin.left - margin.right
     const height = 400 - margin.top - margin.bottom
+
+    if (width <= 0) return
 
     const svg = d3.select(container)
       .append('svg')
@@ -147,7 +247,6 @@ function RegressionPanel({ data, results, config, active, loading }) {
       .append('g')
       .attr('transform', `translate(${margin.left},${margin.top})`)
 
-    // Scales
     const x = d3.scaleLog()
       .domain(d3.extent(thresholds))
       .range([0, width])
@@ -158,7 +257,6 @@ function RegressionPanel({ data, results, config, active, loading }) {
       .nice()
       .range([height, 0])
 
-    // Color scale
     const colors = d3.scaleOrdinal(d3.schemeTableau10).domain(activeIndices)
 
     // Grid
@@ -215,7 +313,6 @@ function RegressionPanel({ data, results, config, active, loading }) {
       .style('font-weight', '600')
       .text(`λ = ${config.threshold.toFixed(3)}`)
 
-    // Lines for each active term
     const line = d3.line()
       .x((d, i) => x(thresholds[i]))
       .y(d => yScale(d))
@@ -236,7 +333,6 @@ function RegressionPanel({ data, results, config, active, loading }) {
         .attr('d', line)
         .style('opacity', 0.8)
 
-      // Label at end
       const lastVal = pathData[pathData.length - 1]
       if (Math.abs(lastVal) > 1e-10) {
         svg.append('text')
@@ -254,36 +350,7 @@ function RegressionPanel({ data, results, config, active, loading }) {
       .attr('x', width/2).attr('y', -10)
       .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
       .style('font-size', '13px').style('font-weight', '600')
-      .text(`STLSQ Coefficient Paths - d${selectedEq === 0 ? 'Hare' : 'Lynx'}/dt`)
-
-    // Tooltip
-    const tooltip = d3.select('body').append('div')
-      .attr('class', 'chart-tooltip')
-      .style('opacity', 0)
-      .style('position', 'absolute')
-      .style('background', 'var(--bg-secondary)')
-      .style('border', '1px solid var(--border)')
-      .style('border-radius', '8px')
-      .style('padding', '0.75rem 1rem')
-      .style('font-size', '0.8rem')
-      .style('pointer-events', 'none')
-      .style('z-index', 1000)
-
-    // Add interactivity on paths
-    svg.selectAll('path').on('mouseover', function(event, d) {
-      // Find closest point
-      const mouse = d3.pointer(event, this)
-      const threshVal = x.invert(mouse[0])
-      const idx = thresholds.findIndex(t => t >= threshVal)
-      const clampedIdx = Math.max(0, Math.min(idx, paths.length - 1))
-
-      // Find which term this path belongs to
-      // This is simplified - in practice you'd track which path is which
-      tooltip.style('opacity', 1)
-        .html(`<div class="tooltip-title">Threshold: ${threshVal.toFixed(4)}</div>`)
-        .style('left', (event.pageX + 15) + 'px')
-        .style('top', (event.pageY - 10) + 'px')
-    }).on('mouseout', () => tooltip.style('opacity', 0))
+      .text(`STLSQ Coefficient Paths - d${featureNames[selectedEqIdx]}/dt`)
   }
 
   const renderSparsityProfile = () => {
@@ -300,6 +367,8 @@ function RegressionPanel({ data, results, config, active, loading }) {
     const margin = { top: 20, right: 30, bottom: 40, left: 50 }
     const width = container.clientWidth - margin.left - margin.right
     const height = 150 - margin.top - margin.bottom
+
+    if (width <= 0) return
 
     const svg = d3.select(container)
       .append('svg')
@@ -355,86 +424,6 @@ function RegressionPanel({ data, results, config, active, loading }) {
       .attr('cy', d => y(d.n))
       .attr('r', d => d.t === config.threshold ? 5 : 3)
       .attr('fill', d => d.t === config.threshold ? 'var(--accent-tertiary)' : 'var(--accent-primary)')
-      .style('cursor', 'pointer')
-      .on('click', function(event, d) {
-        // Could trigger threshold change
-      })
-  }
-
-  const buildLibrary = (X, polyOrder) => {
-    const n = X.length, d = X[0].length
-    const terms = [], termNames = [], termValues = []
-
-    // Constant
-    terms.push('constant'); termNames.push('1'); termValues.push(new Array(n).fill(1))
-    // Linear
-    for (let i = 0; i < d; i++) {
-      terms.push(`x${i}`); termNames.push(`x${i+1}`); termValues.push(X.map(row => row[i]))
-    }
-    // Polynomial
-    for (let order = 2; order <= polyOrder; order++) {
-      const gen = (start, rem, cur) => {
-        if (rem === 0) {
-          const name = cur.map(idx => `x${idx+1}`).join('')
-          const vals = X.map(row => cur.reduce((p, idx) => p * row[idx], 1))
-          terms.push(cur.join(',')); termNames.push(name); termValues.push(vals)
-          return
-        }
-        for (let i = start; i < d; i++) gen(i, rem - 1, [...cur, i])
-      }
-      gen(0, order, [])
-    }
-    // Trig
-    for (let i = 0; i < d; i++) {
-      terms.push(`sin(x${i})`); termNames.push(`sin(x${i+1})`); termValues.push(X.map(r => Math.sin(r[i])))
-      terms.push(`cos(x${i})`); termNames.push(`cos(x${i+1})`); termValues.push(X.map(r => Math.cos(r[i])))
-    }
-    // Interactions
-    if (d >= 2) {
-      for (let i = 0; i < d; i++) for (let j = 0; j < d; j++) if (i !== j) {
-        terms.push(`x${i}*sin(x${j})`); termNames.push(`x${i+1}·sin(x${j+1})`); termValues.push(X.map(r => r[i] * Math.sin(r[j])))
-        terms.push(`x${i}*cos(x${j})`); termNames.push(`x${i+1}·cos(x${j+1})`); termValues.push(X.map(r => r[i] * Math.cos(r[j])))
-      }
-    }
-    return { terms, termNames, termValues }
-  }
-
-  const computeDerivatives = (data, method) => {
-    const t = data.map(d => d.Year)
-    const hare = data.map(d => d.Hare)
-    const lynx = data.map(d => d.Lynx)
-    const n = data.length
-    const dhare = new Array(n).fill(0)
-    const dlynx = new Array(n).fill(0)
-
-    if (method === 'finite_diff') {
-      for (let i = 1; i < n - 1; i++) {
-        const dt = t[i+1] - t[i-1]
-        dhare[i] = (hare[i+1] - hare[i-1]) / dt
-        dlynx[i] = (lynx[i+1] - lynx[i-1]) / dt
-      }
-      dhare[0] = (hare[1] - hare[0]) / (t[1] - t[0])
-      dlynx[0] = (lynx[1] - lynx[0]) / (t[1] - t[0])
-      dhare[n-1] = (hare[n-1] - hare[n-2]) / (t[n-1] - t[n-2])
-      dlynx[n-1] = (lynx[n-1] - lynx[n-2]) / (t[n-1] - t[n-2])
-    } else {
-      // Simplified Savitzky-Golay
-      for (let i = 0; i < n; i++) {
-        let sumH = 0, sumL = 0, count = 0
-        for (let j = -2; j <= 2; j++) {
-          const idx = i + j
-          if (idx >= 0 && idx < n) {
-            sumH += j * hare[idx] / 10
-            sumL += j * lynx[idx] / 10
-            count++
-          }
-        }
-        if (count > 0) { dhare[i] = sumH; dlynx[i] = sumL }
-      }
-      dhare[0] = (hare[1] - hare[0]) / (t[1] - t[0])
-      dlynx[0] = (lynx[1] - lynx[0]) / (t[1] - t[0])
-    }
-    return { dhare, dlynx }
   }
 
   if (!active) return null
@@ -453,12 +442,13 @@ function RegressionPanel({ data, results, config, active, loading }) {
           <div style={{display: 'flex', gap: '0.5rem', alignItems: 'center'}}>
             <select
               className="input"
-              value={selectedEq}
-              onChange={(e) => setSelectedEq(parseInt(e.target.value))}
+              value={selectedEqIdx}
+              onChange={(e) => setSelectedEqIdx(parseInt(e.target.value))}
               style={{width: 'auto', minWidth: '150px'}}
             >
-              <option value={0}>dHare/dt</option>
-              <option value={1}>dLynx/dt</option>
+              {featureNames.map((f, i) => (
+                <option key={f} value={i}>d{f}/dt</option>
+              ))}
             </select>
             <label style={{display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.8rem'}}>
               <input type="checkbox" checked={showPath} onChange={(e) => setShowPath(e.target.checked)} />
@@ -520,19 +510,19 @@ function RegressionPanel({ data, results, config, active, loading }) {
           </div>
         </div>
         <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.5rem'}}>
-          {equations.map((eq, i) => (
-            <div key={i} style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
-              <h4 style={{color: i === 0 ? 'var(--accent-primary)' : 'var(--accent-secondary)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-                <span style={{fontFamily: 'monospace'}}>d{['Hare', 'Lynx'][i]}/dt</span>
-                <span className="badge badge-primary">{metrics[['Hare', 'Lynx'][i]]?.active_terms || 0} terms</span>
+          {featureNames.map((f, i) => (
+            <div key={f} style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
+              <h4 style={{color: 'var(--accent-primary)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
+                <span style={{fontFamily: 'monospace'}}>d{f}/dt</span>
+                <span className="badge badge-primary">{metrics[f]?.active_terms || 0} terms</span>
               </h4>
               <div className="equation-block" style={{fontSize: '1rem', whiteSpace: 'pre-wrap'}}>
-                {eq}
+                {equations[i] || 'No equation'}
               </div>
               <div style={{marginTop: '0.75rem', fontSize: '0.8rem', color: 'var(--fg-muted)'}}>
-                R² = {metrics[['Hare', 'Lynx'][i]]?.R2?.toFixed(4) || 'N/A'} |
-                AIC = {metrics[['Hare', 'Lynx'][i]]?.AIC?.toFixed(1) || 'N/A'} |
-                BIC = {metrics[['Hare', 'Lynx'][i]]?.BIC?.toFixed(1) || 'N/A'}
+                R² = {metrics[f]?.R2?.toFixed(4) || 'N/A'} |
+                AIC = {metrics[f]?.AIC?.toFixed(1) || 'N/A'} |
+                BIC = {metrics[f]?.BIC?.toFixed(1) || 'N/A'}
               </div>
             </div>
           ))}
@@ -553,7 +543,7 @@ function RegressionPanel({ data, results, config, active, loading }) {
             <li><strong>Build Library Θ(x):</strong> Construct candidate functions from state variables</li>
             <li><strong>Compute Derivatives:</strong> Estimate dx/dt from data (Savitzky-Golay, spline, or finite diff)</li>
             <li><strong>Initial Ridge Regression:</strong> Solve (ΘᵀΘ + αI)ξ = Θᵀẋ for each equation</li>
-            <li><strong>Threshold:</strong> Set coefficients with |ξᵢ| {'<'} λ to zero</li>
+            <li><strong>Threshold:</strong> Set coefficients with |ξᵢ| &lt; λ to zero</li>
             <li><strong>Refit:</strong> Least squares on remaining active terms only</li>
             <li><strong>Iterate:</strong> Repeat threshold + refit until convergence (max {config.maxIter} iterations)</li>
           </ol>
@@ -570,7 +560,7 @@ function RegressionPanel({ data, results, config, active, loading }) {
           <p>The plot shows how each coefficient evolves as λ increases from 10⁻³ to 1.</p>
           <ul style={{paddingLeft: '1.5rem', marginTop: '0.5rem', lineHeight: '2'}}>
             <li><strong>Terms that go to zero early:</strong> Spurious correlations, noise</li>
-            <li><strong>Terms that persist:</strong> True dynamical terms (e.g., x, xy for Lotka-Volterra)</li>
+            <li><strong>Terms that persist:</strong> True dynamical terms</li>
             <li><strong>Vertical line:</strong> Current threshold λ = {config.threshold}</li>
             <li><strong>Plateau regions:</strong> Stable coefficient estimates (good λ range)</li>
           </ul>

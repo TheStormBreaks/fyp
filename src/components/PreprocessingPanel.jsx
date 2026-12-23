@@ -1,74 +1,147 @@
-import React, { useRef, useEffect, useState } from 'react'
-import { Filter, ArrowRight, ArrowLeft, Minimize2, Maximize2, Info } from 'lucide-react'
+import React, { useRef, useEffect, useState, useMemo } from 'react'
+import { Filter, ArrowRight, Info, ChevronDown, ChevronUp } from 'lucide-react'
 import * as d3 from 'd3'
 
-function PreprocessingPanel({ data, results, active, loading }) {
-  const chartRef = useRef(null)
-  const [derivativeMethod, setDerivativeMethod] = useState('savgol')
-  const [showNormalized, setShowNormalized] = useState(false)
-  const [animating, setAnimating] = useState(false)
+// Dynamic color scale generator
+function generateColors(n) {
+  const baseColors = [
+    '#22d3ee', '#a855f7', '#f472b6', '#fbbf24', '#4ade80',
+    '#fb923c', '#818cf8', '#f87171', '#34d399', '#f472b6'
+  ]
+  if (n <= baseColors.length) return baseColors.slice(0, n)
 
-  // Compute derivatives on the client side for visualization
-  const computeDerivatives = (data, method) => {
-    const t = data.map(d => d.Year)
-    const hare = data.map(d => d.Hare)
-    const lynx = data.map(d => d.Lynx)
+  const colors = [...baseColors]
+  for (let i = baseColors.length; i < n; i++) {
+    const hue = (i * 137.5) % 360
+    colors.push(`hsl(${hue}, 70%, 55%)`)
+  }
+  return colors
+}
 
-    const n = data.length
-    const dhare = new Array(n).fill(0)
-    const dlynx = new Array(n).fill(0)
+// Compute derivatives for N features
+function computeDerivatives(data, featureNames, timeColumn, method) {
+  const t = data.map(d => d[timeColumn])
+  const n = data.length
+  const nFeatures = featureNames.length
+  const derivatives = {}
 
-    if (method === 'finite_diff') {
-      // Central differences
-      for (let i = 1; i < n - 1; i++) {
-        const dt = t[i+1] - t[i-1]
-        dhare[i] = (hare[i+1] - hare[i-1]) / dt
-        dlynx[i] = (lynx[i+1] - lynx[i-1]) / dt
-      }
-      // Boundaries
-      dhare[0] = (hare[1] - hare[0]) / (t[1] - t[0])
-      dlynx[0] = (lynx[1] - lynx[0]) / (t[1] - t[0])
-      dhare[n-1] = (hare[n-1] - hare[n-2]) / (t[n-1] - t[n-2])
-      dlynx[n-1] = (lynx[n-1] - lynx[n-2]) / (t[n-1] - t[n-2])
-    } else if (method === 'savgol') {
-      // Simplified Savitzky-Golay (window=5, poly=2)
-      const window = 5
-      const half = Math.floor(window / 2)
-      // Coefficients for derivative (1st derivative, 2nd order poly, 5 points)
-      const coeffs = [-2, -1, 0, 1, 2].map(x => x / 10) // Simplified
+  // Extract feature data
+  const featureData = {}
+  featureNames.forEach(f => {
+    featureData[f] = data.map(d => d[f])
+  })
 
-      for (let i = 0; i < n; i++) {
-        let sumH = 0, sumL = 0, count = 0
+  const result = {}
+  featureNames.forEach(f => {
+    result[f] = new Array(n).fill(0)
+  })
+
+  if (method === 'finite_diff') {
+    // Central differences
+    for (let i = 1; i < n - 1; i++) {
+      const dt = t[i+1] - t[i-1]
+      featureNames.forEach(f => {
+        result[f][i] = (featureData[f][i+1] - featureData[f][i-1]) / dt
+      })
+    }
+    // Boundaries - forward/backward difference
+    featureNames.forEach(f => {
+      result[f][0] = (featureData[f][1] - featureData[f][0]) / (t[1] - t[0])
+      result[f][n-1] = (featureData[f][n-1] - featureData[f][n-2]) / (t[n-1] - t[n-2])
+    })
+  } else if (method === 'savgol') {
+    // Simplified Savitzky-Golay (window=5, poly=2)
+    const window = 5
+    const half = Math.floor(window / 2)
+    // Coefficients for 1st derivative, 2nd order poly, 5 points
+    const coeffs = [-2, -1, 0, 1, 2].map(x => x / 10)
+
+    for (let i = 0; i < n; i++) {
+      featureNames.forEach(f => {
+        let sum = 0, count = 0
         for (let j = -half; j <= half; j++) {
           const idx = i + j
           if (idx >= 0 && idx < n) {
             const dt = t[idx] - t[i]
             if (dt !== 0 || j === 0) {
-              // Use finite diff for non-center points
               const coeff = j / 10
-              sumH += coeff * hare[idx]
-              sumL += coeff * lynx[idx]
+              sum += coeff * featureData[f][idx]
               count++
             }
           }
         }
         if (count > 0) {
-          dhare[i] = sumH
-          dlynx[i] = sumL
+          result[f][i] = sum
         }
-      }
-      // Smooth boundaries
-      dhare[0] = (hare[1] - hare[0]) / (t[1] - t[0])
-      dlynx[0] = (lynx[1] - lynx[0]) / (t[1] - t[0])
+      })
     }
+    // Smooth boundaries
+    featureNames.forEach(f => {
+      result[f][0] = (featureData[f][1] - featureData[f][0]) / (t[1] - t[0])
+    })
+  } else if (method === 'spline') {
+    // Cubic spline approximation
+    featureNames.forEach(f => {
+      const y = featureData[f]
+      const h = []
+      for (let i = 0; i < n - 1; i++) {
+        h.push(t[i+1] - t[i])
+      }
 
-    return { dhare, dlynx, t }
+      // Solve tridiagonal system for second derivatives (simplified)
+      const alpha = new Array(n).fill(0)
+      for (let i = 1; i < n - 1; i++) {
+        alpha[i] = 3 * ((y[i+1] - y[i]) / h[i] - (y[i] - y[i-1]) / h[i-1])
+      }
+
+      const l = new Array(n).fill(1)
+      const mu = new Array(n).fill(0)
+      const z = new Array(n).fill(0)
+
+      for (let i = 1; i < n - 1; i++) {
+        l[i] = 2 * (t[i+1] - t[i-1]) - h[i-1] * mu[i-1]
+        mu[i] = h[i] / l[i]
+        z[i] = (alpha[i] - h[i-1] * z[i-1]) / l[i]
+      }
+
+      const c = new Array(n).fill(0)
+      for (let i = n - 2; i >= 0; i--) {
+        c[i] = z[i] - mu[i] * c[i+1]
+      }
+
+      // Compute first derivatives
+      for (let i = 0; i < n - 1; i++) {
+        const b = (y[i+1] - y[i]) / h[i] - h[i] * (c[i+1] + 2 * c[i]) / 3
+        result[f][i] = b
+      }
+      result[f][n-1] = result[f][n-2]
+    })
   }
 
+  return { t, derivatives: result }
+}
+
+function PreprocessingPanel({ data, results, active, loading, featureNames, timeColumn, config }) {
+  const chartRef = useRef(null)
+  const [derivativeMethod, setDerivativeMethod] = useState(config?.derivativeMethod || 'savgol')
+  const [showNormalized, setShowNormalized] = useState(false)
+  const [selectedFeature, setSelectedFeature] = useState(featureNames[0] || null)
+  const [showMethods, setShowMethods] = useState(true)
+  const [showWhyNormalize, setShowWhyNormalize] = useState(true)
+  const [showPipeline, setShowPipeline] = useState(true)
+
+  // Initialize selected feature
   useEffect(() => {
-    if (!active || !data || !chartRef.current) return
+    if (featureNames.length > 0 && !selectedFeature) {
+      setSelectedFeature(featureNames[0])
+    }
+  }, [featureNames])
+
+  // Render chart when active
+  useEffect(() => {
+    if (!active || !data || !chartRef.current || !timeColumn) return
     renderChart()
-  }, [active, data, derivativeMethod, showNormalized])
+  }, [active, data, derivativeMethod, showNormalized, featureNames, timeColumn, selectedFeature])
 
   const renderChart = () => {
     const container = chartRef.current
@@ -76,9 +149,11 @@ function PreprocessingPanel({ data, results, active, loading }) {
 
     d3.select(container).selectAll('*').remove()
 
-    const margin = { top: 30, right: 50, bottom: 60, left: 70 }
+    const margin = { top: 30, right: 120, bottom: 60, left: 70 }
     const width = container.clientWidth - margin.left - margin.right
     const height = 350 - margin.top - margin.bottom
+
+    if (width <= 0) return
 
     const svg = d3.select(container)
       .append('svg')
@@ -88,44 +163,45 @@ function PreprocessingPanel({ data, results, active, loading }) {
       .append('g')
       .attr('transform', `translate(${margin.left},${margin.top})`)
 
-    const { dhare, dlynx, t } = computeDerivatives(data, derivativeMethod)
+    const { t, derivatives } = computeDerivatives(data, featureNames, timeColumn, derivativeMethod)
+
+    // Get all values for scaling
+    const plotOriginal = data.map(d => d[selectedFeature])
+    const plotDeriv = derivatives[selectedFeature]
 
     // Normalize if requested
-    let plotHare = data.map(d => d.Hare)
-    let plotLynx = data.map(d => d.Lynx)
-    let plotDHare = dhare
-    let plotDLynx = dlynx
-    let yLabel = 'Population (k pelts)'
-    let y2Label = 'Derivative (k pelts/year)'
+    let yOriginal = [...plotOriginal]
+    let yDeriv = [...plotDeriv]
+    let yLabel = 'Value'
+    let y2Label = 'Derivative'
 
     if (showNormalized) {
       const norm = (arr) => {
-        const mean = d3.mean(arr)
-        const std = d3.deviation(arr)
-        return arr.map(v => (v - mean) / std)
+        const mean = d3.mean(arr.filter(v => isFinite(v)))
+        const std = d3.deviation(arr.filter(v => isFinite(v))) || 1
+        return arr.map(v => isFinite(v) ? (v - mean) / std : 0)
       }
-      plotHare = norm(plotHare)
-      plotLynx = norm(plotLynx)
-      plotDHare = norm(plotDHare)
-      plotDLynx = norm(plotDLynx)
-      yLabel = 'Normalized Population'
+      yOriginal = norm(plotOriginal)
+      yDeriv = norm(plotDeriv)
+      yLabel = 'Normalized Value'
       y2Label = 'Normalized Derivative'
     }
+
+    // Color for selected feature
+    const colors = generateColors(featureNames.length)
+    const colorMap = {}
+    featureNames.forEach((f, i) => { colorMap[f] = colors[i] })
+    const mainColor = colorMap[selectedFeature]
+    const derivColor = d3.color(mainColor).darker(0.5).toString()
 
     // Scales
     const x = d3.scaleLinear().domain(d3.extent(t)).range([0, width])
     const y1 = d3.scaleLinear()
-      .domain(d3.extent([...plotHare, ...plotLynx]))
+      .domain(d3.extent(yOriginal.filter(v => isFinite(v))))
       .nice().range([height, 0])
     const y2 = d3.scaleLinear()
-      .domain(d3.extent([...plotDHare, ...plotDLynx]))
+      .domain(d3.extent(yDeriv.filter(v => isFinite(v))))
       .nice().range([height, 0])
-
-    // Colors
-    const colors = {
-      Hare: '#22d3ee', Lynx: '#a855f7',
-      dHare: '#06b6d4', dLynx: '#9333ea'
-    }
 
     // Grid
     svg.append('g')
@@ -135,76 +211,66 @@ function PreprocessingPanel({ data, results, active, loading }) {
     // Axes
     svg.append('g')
       .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x).tickFormat(d3.format('d')).ticks(8))
+      .call(d3.axisBottom(x).ticks(8))
       .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
 
     svg.append('g')
       .call(d3.axisLeft(y1).ticks(5))
-      .selectAll('text').attr('fill', colors.Hare).style('font-size', '11px')
+      .selectAll('text').attr('fill', mainColor).style('font-size', '11px')
 
     // Secondary axis
     const y2Axis = svg.append('g')
       .attr('transform', `translate(${width},0)`)
       .call(d3.axisRight(y2).ticks(5))
-      .selectAll('text').attr('fill', colors.dHare).style('font-size', '11px')
+      .selectAll('text').attr('fill', derivColor).style('font-size', '11px')
 
     // Axis labels
     svg.append('text')
       .attr('x', width/2).attr('y', height + 45)
       .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)')
-      .style('font-size', '12px').text('Year')
+      .style('font-size', '12px').text(timeColumn)
 
     svg.append('text')
       .attr('transform', 'rotate(-90)')
       .attr('x', -height/2).attr('y', -50)
-      .attr('text-anchor', 'middle').attr('fill', colors.Hare)
+      .attr('text-anchor', 'middle').attr('fill', mainColor)
       .style('font-size', '12px').text(yLabel)
 
     svg.append('text')
       .attr('transform', 'rotate(90)')
       .attr('x', height/2).attr('y', width + 50)
-      .attr('text-anchor', 'middle').attr('fill', colors.dHare)
+      .attr('text-anchor', 'middle').attr('fill', derivColor)
       .style('font-size', '12px').text(y2Label)
 
-    // Plot lines for populations
-    const linePop = d3.line()
-      .x(d => x(d.t))
-      .y(d => y1(d.y))
+    // Plot lines
+    const lineOriginal = d3.line()
+      .x((d, i) => x(t[i]))
+      .y(d => y1(d))
       .curve(d3.curveMonotoneX)
+      .defined(d => isFinite(d))
 
     const lineDeriv = d3.line()
-      .x(d => x(d.t))
-      .y(d => y2(d.y))
+      .x((d, i) => x(t[i]))
+      .y(d => y2(d))
       .curve(d3.curveMonotoneX)
+      .defined(d => isFinite(d))
 
-    // Population lines
+    // Original signal (dashed)
     svg.append('path')
-      .datum(data.map((d, i) => ({ t: d.Year, y: plotHare[i] })))
-      .attr('fill', 'none').attr('stroke', colors.Hare).attr('stroke-width', 2)
-      .attr('stroke-dasharray', '4,2').attr('d', linePop)
+      .datum(yOriginal)
+      .attr('fill', 'none').attr('stroke', mainColor).attr('stroke-width', 2)
+      .attr('stroke-dasharray', '4,2').attr('d', lineOriginal)
 
+    // Derivative (solid)
     svg.append('path')
-      .datum(data.map((d, i) => ({ t: d.Year, y: plotLynx[i] })))
-      .attr('fill', 'none').attr('stroke', colors.Lynx).attr('stroke-width', 2)
-      .attr('stroke-dasharray', '4,2').attr('d', linePop)
-
-    // Derivative lines (solid)
-    svg.append('path')
-      .datum(data.map((d, i) => ({ t: d.Year, y: plotDHare[i] })))
-      .attr('fill', 'none').attr('stroke', colors.dHare).attr('stroke-width', 2.5)
-      .attr('d', lineDeriv)
-
-    svg.append('path')
-      .datum(data.map((d, i) => ({ t: d.Year, y: plotDLynx[i] })))
-      .attr('fill', 'none').attr('stroke', colors.dLynx).attr('stroke-width', 2.5)
+      .datum(yDeriv)
+      .attr('fill', 'none').attr('stroke', derivColor).attr('stroke-width', 2.5)
       .attr('d', lineDeriv)
 
     // Legend
     const legendData = [
-      { label: 'Hare', color: colors.Hare, dash: '4,2' },
-      { label: 'Lynx', color: colors.Lynx, dash: '4,2' },
-      { label: 'dHare/dt', color: colors.dHare, dash: 'none' },
-      { label: 'dLynx/dt', color: colors.dLynx, dash: 'none' }
+      { label: selectedFeature, color: mainColor, dash: '4,2' },
+      { label: `d${selectedFeature}/dt`, color: derivColor, dash: 'none' }
     ]
 
     const legend = svg.append('g').attr('transform', `translate(${width - 120}, -20)`)
@@ -221,13 +287,14 @@ function PreprocessingPanel({ data, results, active, loading }) {
       .attr('x', width/2).attr('y', -10)
       .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
       .style('font-size', '13px').style('font-weight', '600')
-      .text(`Numerical Derivatives (${derivativeMethod.toUpperCase()})`)
+      .text(`Numerical Derivatives (${derivativeMethod.toUpperCase()}) - ${selectedFeature}`)
   }
 
   if (!active) return null
 
-  // Use results from server if available
-  const serverDerivatives = results?.data?.dXdt_true
+  const colors = generateColors(featureNames.length)
+  const colorMap = {}
+  featureNames.forEach((f, i) => { colorMap[f] = colors[i] })
 
   return (
     <div className="panel active" role="tabpanel" aria-label="Preprocessing">
@@ -253,6 +320,17 @@ function PreprocessingPanel({ data, results, active, loading }) {
               <option value="spline">Cubic Spline</option>
             </select>
           </div>
+          <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
+            <label className="label" style={{marginBottom: 0}}>Feature:</label>
+            <select
+              className="input"
+              value={selectedFeature || ''}
+              onChange={(e) => setSelectedFeature(e.target.value)}
+              style={{width: 'auto', minWidth: '150px'}}
+            >
+              {featureNames.map(f => <option key={f} value={f}>{f}</option>)}
+            </select>
+          </div>
           <label style={{display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer'}}>
             <input
               type="checkbox"
@@ -272,114 +350,138 @@ function PreprocessingPanel({ data, results, active, loading }) {
       <div className="grid grid-2" style={{marginBottom: '1.5rem'}}>
         <div className="card">
           <div className="card-header">
-            <div className="card-title">
-              <Info className="w-5 h-5" />
-              Derivative Computation Methods
+            <div className="card-title" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
+              <span><Info className="w-5 h-5" /> Derivative Computation Methods</span>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowMethods(!showMethods)}
+                style={{padding: '0.25rem'}}
+              >
+                {showMethods ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
             </div>
           </div>
-          <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '1.8'}}>
-            <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.5rem'}}>Finite Differences</h4>
-            <p>Simple central difference: f'(t) ≈ (f(t+h) - f(t-h)) / 2h</p>
-            <p style={{marginTop: '0.5rem'}}><strong>Pros:</strong> Fast, simple</p>
-            <p><strong>Cons:</strong> Amplifies noise, poor at boundaries</p>
+          {showMethods && (
+            <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '1.8'}}>
+              <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.5rem'}}>Finite Differences</h4>
+              <p>Simple central difference: f'(t) ≈ (f(t+h) - f(t-h)) / 2h</p>
+              <p style={{marginTop: '0.5rem'}}><strong>Pros:</strong> Fast, simple</p>
+              <p><strong>Cons:</strong> Amplifies noise, poor at boundaries</p>
 
-            <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>Savitzky-Golay Filter</h4>
-            <p>Fits local polynomial, computes analytic derivative</p>
-            <p style={{marginTop: '0.5rem'}}><strong>Pros:</strong> Smooths noise, preserves peaks</p>
-            <p><strong>Cons:</strong> Window size tradeoff, edge effects</p>
+              <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>Savitzky-Golay Filter</h4>
+              <p>Fits local polynomial, computes analytic derivative</p>
+              <p style={{marginTop: '0.5rem'}}><strong>Pros:</strong> Smooths noise, preserves peaks</p>
+              <p><strong>Cons:</strong> Window size tradeoff, edge effects</p>
 
-            <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>Cubic Splines</h4>
-            <p>Piecewise cubic interpolation with continuous derivatives</p>
-            <p style={{marginTop: '0.5rem'}}><strong>Pros:</strong> Smooth, accurate derivatives</p>
-            <p><strong>Cons:</strong> Can overshoot, sensitive to outliers</p>
-          </div>
+              <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>Cubic Splines</h4>
+              <p>Piecewise cubic interpolation with continuous derivatives</p>
+              <p style={{marginTop: '0.5rem'}}><strong>Pros:</strong> Smooth, accurate derivatives</p>
+              <p><strong>Cons:</strong> Can overshoot, sensitive to outliers</p>
+            </div>
+          )}
         </div>
 
         <div className="card">
           <div className="card-header">
-            <div className="card-title">
-              <Info className="w-5 h-5" />
-              Why Normalize?
+            <div className="card-title" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
+              <span><Info className="w-5 h-5" /> Why Normalize?</span>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowWhyNormalize(!showWhyNormalize)}
+                style={{padding: '0.25rem'}}
+              >
+                {showWhyNormalize ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
             </div>
           </div>
-          <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '1.8'}}>
-            <p>SINDy builds a library of candidate functions Θ(x). The scale of different terms affects the sparse regression:</p>
-            <ul style={{paddingLeft: '1.5rem', marginTop: '0.5rem', lineHeight: '2'}}>
-              <li>Polynomial terms grow rapidly (x, x², x³...)</li>
-              <li>Large terms dominate the regression</li>
-              <li>Thresholding becomes scale-dependent</li>
-            </ul>
-            <p style={{marginTop: '0.5rem'}}>Normalization (z-score): x' = (x - μ) / σ</p>
-            <p>Makes all library terms comparable, improves numerical stability of STLSQ.</p>
-          </div>
+          {showWhyNormalize && (
+            <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '1.8'}}>
+              <p>SINDy builds a library of candidate functions Θ(x). The scale of different terms affects the sparse regression:</p>
+              <ul style={{paddingLeft: '1.5rem', marginTop: '0.5rem', lineHeight: '2'}}>
+                <li>Polynomial terms grow rapidly (x, x², x³...)</li>
+                <li>Large terms dominate the regression</li>
+                <li>Thresholding becomes scale-dependent</li>
+              </ul>
+              <p style={{marginTop: '0.5rem'}}>Normalization (z-score): x' = (x - μ) / σ</p>
+              <p>Makes all library terms comparable, improves numerical stability of STLSQ.</p>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Pipeline Visualization */}
+      {/* Pipeline Visualization - Dynamic for N features */}
       <div className="card">
         <div className="card-header">
-          <div className="card-title">
-            <Filter className="w-5 h-5" />
-            Preprocessing Pipeline
+          <div className="card-title" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
+            <span><Filter className="w-5 h-5" /> Preprocessing Pipeline</span>
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowPipeline(!showPipeline)}
+              style={{padding: '0.25rem'}}
+            >
+              {showPipeline ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
           </div>
         </div>
-        <div style={{display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', padding: '1rem 0'}}>
-          <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
-            <div style={{
-              width: '80px', height: '80px', borderRadius: '50%',
-              background: 'var(--bg-tertiary)', border: '2px solid var(--border)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: '1.5rem'
-            }}>📊</div>
-            <span style={{fontWeight: '600', textAlign: 'center'}}>Raw Data</span>
-            <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
-              H(t), L(t)
-            </span>
-          </div>
-          <span style={{color: '#22d3ee', flexShrink: 0}}><ArrowRight className="w-6 h-6" /></span>
-          <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
-            <div style={{
-              width: '80px', height: '80px', borderRadius: '50%',
-              background: 'rgba(34, 211, 238, 0.1)', border: '2px solid var(--accent-primary)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: '1.5rem'
-            }}>🔧</div>
-            <span style={{fontWeight: '600', textAlign: 'center', color: 'var(--accent-primary)'}}>
-              Derivative
-            </span>
-            <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
-              dH/dt, dL/dt
-            </span>
-          </div>
+        {showPipeline && (
+          <div style={{display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', padding: '1rem 0'}}>
+            <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
+              <div style={{
+                width: '80px', height: '80px', borderRadius: '50%',
+                background: 'var(--bg-tertiary)', border: '2px solid var(--border)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: '1.5rem'
+              }}>📊</div>
+              <span style={{fontWeight: '600', textAlign: 'center'}}>Raw Data</span>
+              <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
+                {featureNames.map(f => <code key={f} style={{display: 'block', marginTop: '0.25rem'}}>{f}({timeColumn})</code>)}
+              </span>
+            </div>
             <span style={{color: '#22d3ee', flexShrink: 0}}><ArrowRight className="w-6 h-6" /></span>
-          <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
-            <div style={{
-              width: '80px', height: '80px', borderRadius: '50%',
-              background: 'var(--bg-tertiary)', border: '2px solid var(--border)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: '1.5rem'
-            }}>📐</div>
-            <span style={{fontWeight: '600', textAlign: 'center'}}>Normalize</span>
-            <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
-              (opt.) z-score
-            </span>
-          </div>
+            <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
+              <div style={{
+                width: '80px', height: '80px', borderRadius: '50%',
+                background: 'rgba(34, 211, 238, 0.1)', border: '2px solid var(--accent-primary)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: '1.5rem'
+              }}>🔧</div>
+              <span style={{fontWeight: '600', textAlign: 'center', color: 'var(--accent-primary)'}}>
+                Derivative
+              </span>
+              <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
+                {featureNames.map(f => <code key={f} style={{display: 'block', marginTop: '0.25rem'}}>d{f}/dt</code>)}
+              </span>
+            </div>
             <span style={{color: '#22d3ee', flexShrink: 0}}><ArrowRight className="w-6 h-6" /></span>
-          <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
-            <div style={{
-              width: '80px', height: '80px', borderRadius: '50%',
-              background: 'rgba(168, 85, 247, 0.1)', border: '2px solid var(--accent-secondary)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: '1.5rem'
-            }}>📚</div>
-            <span style={{fontWeight: '600', textAlign: 'center', color: 'var(--accent-secondary)'}}>
-              Library
-            </span>
-            <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
-              Θ(x) = [1, x, x²...]
-            </span>
+            <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
+              <div style={{
+                width: '80px', height: '80px', borderRadius: '50%',
+                background: 'var(--bg-tertiary)', border: '2px solid var(--border)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: '1.5rem'
+              }}>📐</div>
+              <span style={{fontWeight: '600', textAlign: 'center'}}>Normalize</span>
+              <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
+                (opt.) z-score
+              </span>
+            </div>
+            <span style={{color: '#22d3ee', flexShrink: 0}}><ArrowRight className="w-6 h-6" /></span>
+            <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
+              <div style={{
+                width: '80px', height: '80px', borderRadius: '50%',
+                background: 'rgba(168, 85, 247, 0.1)', border: '2px solid var(--accent-secondary)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: '1.5rem'
+              }}>📚</div>
+              <span style={{fontWeight: '600', textAlign: 'center', color: 'var(--accent-secondary)'}}>
+                Library
+              </span>
+              <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
+                Θ(x) = [1, x₁, x₂...]
+              </span>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   )
