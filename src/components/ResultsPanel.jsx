@@ -124,158 +124,40 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
 
   // Linear Regression Metrics for N features
   const linearRegMetrics = useMemo(() => {
-    const t_train = results?.data?.t_train || []
-    const X_train = results?.data?.X_train || []
     const t_test = results?.data?.t_test || []
     const X_test = results?.data?.X_test || []
-
-    if (t_train.length === 0 || X_train.length === 0 || t_test.length === 0 || X_test.length === 0) {
-      const empty = {}
-      featureNames?.forEach(f => { empty[f] = {} })
-      empty.overall = {}
-      return { features: empty, overall: {}, predictions: {} }
+    const XPred = results?.baseline?.X_pred || []
+    const comparison = results?.comparison?.baseline
+    if (!t_test.length || !X_test.length || !XPred.length || !comparison) {
+      return { features: {}, overall: {}, predictions: { t_test } }
     }
-
-    // Fit polynomial regression (degree 2) for each feature
-    const fitPoly = (t, y, degree = 2) => {
-      const n = t.length
-      const A = t.map(ti => Array.from({ length: degree + 1 }, (_, d) => Math.pow(ti, d)))
-      const AT = A[0].map((_, i) => A.map(row => row[i]))
-      const ATA = AT.map(row => AT.map(col => row.reduce((sum, val, k) => sum + val * col[k], 0)))
-      const ATy = AT.map(row => row.reduce((sum, val, k) => sum + val * y[k], 0))
-      const nCoeff = degree + 1
-      const aug = ATA.map((row, i) => [...row, ATy[i]])
-      for (let i = 0; i < nCoeff; i++) {
-        let maxRow = i
-        for (let r = i + 1; r < nCoeff; r++) if (Math.abs(aug[r][i]) > Math.abs(aug[maxRow][i])) maxRow = r
-        if (Math.abs(aug[maxRow][i]) < 1e-10) return Array(degree + 1).fill(0)
-        if (maxRow !== i) [aug[i], aug[maxRow]] = [aug[maxRow], aug[i]]
-        const pivot = aug[i][i]
-        for (let j = i; j <= nCoeff; j++) aug[i][j] /= pivot
-        for (let r = 0; r < nCoeff; r++) {
-          if (r !== i) {
-            const factor = aug[r][i]
-            for (let j = i; j <= nCoeff; j++) aug[r][j] -= factor * aug[i][j]
-          }
-        }
-      }
-      return aug.map(row => row[nCoeff])
-    }
-
-    const evalPoly = (coeff, t) => coeff.reduce((sum, c, d) => sum + c * Math.pow(t, d), 0)
-
-    const featureMetrics = {}
-    const allPredictions = { t_test }
-    let allTrue = []
-    let allPred = []
-
-    featureNames.forEach((fname, idx) => {
-      const y_train = X_train.map(d => d[idx])
-      const y_test = X_test.map(d => d[idx])
-      const coeff = fitPoly(t_train, y_train)
-      const y_pred = t_test.map(t => evalPoly(coeff, t))
-
-      const residuals = y_test.map((v, i) => v - y_pred[i])
-      const rss = residuals.reduce((sum, r) => sum + r * r, 0)
-      const meanTrue = y_test.reduce((a, b) => a + b, 0) / y_test.length
-      const tss = y_test.reduce((sum, v) => sum + (v - meanTrue) ** 2, 0)
-
-      featureMetrics[fname] = {
-        R2: tss > 0 ? 1 - rss / tss : 0,
-        RMSE: Math.sqrt(rss / y_test.length),
-        MAE: residuals.reduce((sum, r) => sum + Math.abs(r), 0) / y_test.length,
-        MaxError: Math.max(...residuals.map(Math.abs))
-      }
-      allPredictions[`${fname}Pred`] = y_pred
-      allPredictions[`${fname}True`] = y_test
-      allTrue.push(...y_test)
-      allPred.push(...y_pred)
+    const features = {}
+    const predictions = { t_test }
+    featureNames.forEach((name, index) => {
+      features[name] = comparison.features?.[index] || {}
+      predictions[`${name}Pred`] = XPred.map(row => row[index])
+      predictions[`${name}True`] = X_test.map(row => row[index])
     })
-
-    const overallResiduals = allTrue.map((v, i) => v - allPred[i])
-    const overallRss = overallResiduals.reduce((sum, r) => sum + r * r, 0)
-    const overallMean = allTrue.reduce((a, b) => a + b, 0) / allTrue.length
-    const overallTss = allTrue.reduce((sum, v) => sum + (v - overallMean) ** 2, 0)
-
-    return {
-      features: featureMetrics,
-      overall: {
-        R2: overallTss > 0 ? 1 - overallRss / overallTss : 0,
-        RMSE: Math.sqrt(overallRss / allTrue.length),
-        MAE: overallResiduals.reduce((sum, r) => sum + Math.abs(r), 0) / allTrue.length,
-        MaxError: Math.max(...overallResiduals.map(Math.abs))
-      },
-      predictions: allPredictions
-    }
+    return { features, overall: comparison.overall || {}, predictions }
   }, [results, featureNames])
 
   // ODE Integration Metrics for N features
   const odeMetrics = useMemo(() => {
-    const predData = results?.prediction || {}
-    const t_pred = predData.t_pred || []
-    const X_pred = predData.X_pred || []
     const t_test = results?.data?.t_test || []
     const X_test = results?.data?.X_test || []
-
-    if (t_pred.length === 0 || X_pred.length === 0 || t_test.length === 0 || X_test.length === 0) {
-      const empty = {}
-      featureNames?.forEach(f => { empty[f] = {} })
-      empty.overall = {}
-      return { features: empty, overall: {}, predictions: {} }
+    const XPred = results?.prediction?.X_pred || []
+    const comparison = results?.comparison?.governingEquation
+    if (!t_test.length || !X_test.length || !XPred.length || !comparison) {
+      return { features: {}, overall: {}, predictions: { t_test } }
     }
-
-    const interp = (t_src, y_src, t_target) => {
-      if (t_src.length < 2) return t_target.map(() => NaN)
-      return t_target.map(t => {
-        let i = 0
-        while (i < t_src.length - 1 && t_src[i + 1] < t) i++
-        if (t_src[i] === t_src[i + 1]) return y_src[i]
-        const alpha = (t - t_src[i]) / (t_src[i + 1] - t_src[i])
-        return y_src[i] * (1 - alpha) + y_src[i + 1] * alpha
-      })
-    }
-
-    const featureMetrics = {}
-    const allPredictions = { t_test }
-    let allTrue = []
-    let allPred = []
-
-    featureNames.forEach((fname, idx) => {
-      const y_true = X_test.map(d => d[idx])
-      const y_pred = interp(t_pred, X_pred.map(d => d[idx]), t_test)
-
-      const residuals = y_true.map((v, i) => v - y_pred[i])
-      const rss = residuals.reduce((sum, r) => sum + r * r, 0)
-      const meanTrue = y_true.reduce((a, b) => a + b, 0) / y_true.length
-      const tss = y_true.reduce((sum, v) => sum + (v - meanTrue) ** 2, 0)
-
-      featureMetrics[fname] = {
-        R2: tss > 0 ? 1 - rss / tss : 0,
-        RMSE: Math.sqrt(rss / y_true.length),
-        MAE: residuals.reduce((sum, r) => sum + Math.abs(r), 0) / y_true.length,
-        MaxError: Math.max(...residuals.map(Math.abs))
-      }
-      allPredictions[`${fname}Pred`] = y_pred
-      allPredictions[`${fname}True`] = y_true
-      allTrue.push(...y_true)
-      allPred.push(...y_pred)
+    const features = {}
+    const predictions = { t_test }
+    featureNames.forEach((name, index) => {
+      features[name] = comparison.features?.[index] || {}
+      predictions[`${name}Pred`] = XPred.map(row => row[index])
+      predictions[`${name}True`] = X_test.map(row => row[index])
     })
-
-    const overallResiduals = allTrue.map((v, i) => v - allPred[i])
-    const overallRss = overallResiduals.reduce((sum, r) => sum + r * r, 0)
-    const overallMean = allTrue.reduce((a, b) => a + b, 0) / allTrue.length
-    const overallTss = allTrue.reduce((sum, v) => sum + (v - overallMean) ** 2, 0)
-
-    return {
-      features: featureMetrics,
-      overall: {
-        R2: overallTss > 0 ? 1 - overallRss / overallTss : 0,
-        RMSE: Math.sqrt(overallRss / allTrue.length),
-        MAE: overallResiduals.reduce((sum, r) => sum + Math.abs(r), 0) / allTrue.length,
-        MaxError: Math.max(...overallResiduals.map(Math.abs))
-      },
-      predictions: allPredictions
-    }
+    return { features, overall: comparison.overall || {}, predictions }
   }, [results, featureNames])
 
   useEffect(() => {
@@ -1571,6 +1453,11 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
                     <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.overall?.RMSE?.toFixed(2) || 'N/A'}</td>
                     <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.overall?.RMSE?.toFixed(2) || 'N/A'}</td>
                   </tr>
+                  <tr style={{borderBottom: '1px solid var(--border)'}}>
+                    <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>95% Residual Coverage</td>
+                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.overall?.confidence95Coverage != null ? `${(linearRegMetrics.overall.confidence95Coverage * 100).toFixed(1)}%` : 'N/A'}</td>
+                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.overall?.confidence95Coverage != null ? `${(odeMetrics.overall.confidence95Coverage * 100).toFixed(1)}%` : 'N/A'}</td>
+                  </tr>
                   {featureNames?.map((f, idx) => (
                     <React.Fragment key={f}>
                       <tr style={{borderBottom: '1px solid var(--border)'}}>
@@ -1588,6 +1475,12 @@ function ResultsPanel({ data, results, config, active, loading, onThresholdChang
                 </tbody>
               </table>
             </div>
+            {results?.comparison?.split && (
+              <div style={{marginTop: '0.75rem', fontSize: '0.75rem', color: 'var(--fg-muted)'}}>
+                Chronological split: Train {results.comparison.split.train} rows · Validation {results.comparison.split.validation} rows · Test {results.comparison.split.test} rows
+                · Selected validation threshold λ={results.comparison.selectedThreshold?.toExponential(3)}
+              </div>
+            )}
             {/* Error Reduction Badge */}
             {(() => {
               const odeBetter = (odeMetrics.overall?.RMSE || 0) < (linearRegMetrics.overall?.RMSE || 0)

@@ -246,9 +246,9 @@ const methodologySections = [
     icon: Brain,
     content: (
       <div>
-        <h4 style={{ marginBottom: '0.75rem', color: 'var(--accent-primary)' }}>Hudson Bay Company Data (1845-1935)</h4>
+        <h4 style={{ marginBottom: '0.75rem', color: 'var(--accent-primary)' }}>Hudson Bay Company CSV Data</h4>
         <p style={{ color: 'var(--fg-secondary)', fontSize: '0.9rem', marginBottom: '1rem' }}>
-          Classic predator-prey system with 91 years of annual pelt records. Ground truth: Lotka-Volterra dynamics.
+          Predator-prey observations loaded directly from the project CSV. State values and time steps are not generated in the interface.
         </p>
 
         <div style={{ background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', padding: '1.5rem', border: '1px solid var(--border)', marginBottom: '1.5rem' }}>
@@ -284,7 +284,7 @@ const methodologySections = [
   }
 ]
 
-function MethodologyPanel({ className = '' }) {
+function MethodologyPanel({ active, className = '' }) {
   const [activeSection, setActiveSection] = useState('overview')
   const [expandedSections, setExpandedSections] = useState(new Set(['overview']))
 
@@ -296,6 +296,8 @@ function MethodologyPanel({ className = '' }) {
       return next
     })
   }
+
+  if (!active) return null
 
   return (
     <div className={`panel active ${className}`} role="tabpanel" aria-label="Methodology">

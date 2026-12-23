@@ -111,6 +111,9 @@ const buildLibrary = (X, polyOrder, includeTrig = true, includeInteraction = tru
 
 // Compute derivatives for N features
 const computeDerivatives = (data, featureNames, timeColumn, method) => {
+  if (!data || data.length === 0 || !featureNames?.length) {
+    return {}
+  }
   const t = data.map(d => d[timeColumn])
   const n = data.length
   const result = {}

@@ -72,6 +72,10 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
     const height = 400 - margin.top - margin.bottom
 
     if (width <= 0) return
+    const sampleStride = Math.max(1, Math.ceil(data.length / (width * 2)))
+    const chartData = data.filter((_, index) =>
+      index % sampleStride === 0 || index === data.length - 1
+    )
 
     const svg = d3.select(container)
       .append('svg')
@@ -159,7 +163,7 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
 
       // Area
       svg.append('path')
-        .datum(data)
+        .datum(chartData)
         .attr('fill', colorMap[feature])
         .attr('fill-opacity', 0.1)
         .attr('stroke', 'none')
@@ -172,7 +176,7 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
 
       // Line
       svg.append('path')
-        .datum(data)
+        .datum(chartData)
         .attr('fill', 'none')
         .attr('stroke', colorMap[feature])
         .attr('stroke-width', 2.5)
@@ -182,7 +186,7 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
 
       // Points
       svg.selectAll(`.point-${feature}`)
-        .data(data)
+        .data(chartData)
         .enter()
         .append('circle')
         .attr('class', `point-${feature}`)
@@ -370,6 +374,9 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
               <p><strong>Category:</strong> {datasetCategory}</p>
               <p><strong>Description:</strong> {datasetDescription}</p>
               <p><strong>Samples:</strong> {data?.length || 0}</p>
+              {dataMetadata?.duplicateTimeRowsRemoved > 0 && (
+                <p><strong>Duplicate time rows ignored:</strong> {dataMetadata.duplicateTimeRowsRemoved}</p>
+              )}
               <p><strong>Features:</strong> {featureNames.length} ({featureNames.join(', ')})</p>
               <p><strong>Time Column:</strong> {timeColumn}</p>
               <p><strong>Time Range:</strong> {data?.length ? `${data[0][timeColumn].toFixed(2)} — ${data[data.length - 1][timeColumn].toFixed(2)}` : 'N/A'}</p>

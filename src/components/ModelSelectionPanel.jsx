@@ -24,25 +24,64 @@ function ModelSelectionPanel({ data, results, config, active, loading, featureNa
 
   // Generate model candidates for visualization
   const modelCandidates = useMemo(() => {
-    if (!results?.model?.coefficients) return []
+    const visualization = results?.visualization?.coefficientPaths
+    const thresholds = visualization?.thresholds || []
+    const paths = visualization?.paths || []
+    if (!thresholds.length || !paths.length) return []
 
-    const nEquations = featureNames.length
-    const baseModels = [
-      { name: 'Full Library', complexity: 35, error: 0.15, aic: 245, bic: 280, cv: 0.18, rmse: 0.15, pareto: false },
-      { name: 'λ=0.001', complexity: 28, error: 0.12, aic: 210, bic: 240, cv: 0.14, rmse: 0.12, pareto: false },
-      { name: 'λ=0.01', complexity: 18, error: 0.08, aic: 165, bic: 185, cv: 0.09, rmse: 0.08, pareto: true },
-      { name: 'λ=0.05', complexity: 8, error: 0.05, aic: 120, bic: 135, cv: 0.055, rmse: 0.05, pareto: true, selected: true },
-      { name: 'λ=0.1', complexity: 5, error: 0.07, aic: 130, bic: 140, cv: 0.075, rmse: 0.07, pareto: true },
-      { name: 'λ=0.2', complexity: 3, error: 0.12, aic: 155, bic: 160, cv: 0.13, rmse: 0.12, pareto: false },
-      { name: 'Linear Only', complexity: 2, error: 0.25, aic: 200, bic: 203, cv: 0.28, rmse: 0.25, pareto: false },
-    ]
+    const featureMetricValues = featureNames.map((name, i) =>
+      rawMetrics[`feature_${i}`] || rawMetrics[name] || {}
+    )
 
-    // Get current active terms
-    const currentActive = results.model.coefficients[0]?.filter(c => Math.abs(c) > 1e-10).length || 4
-    const currentModel = baseModels.find(m => m.complexity === currentActive) || baseModels[3]
+    const candidates = thresholds.map((threshold, thresholdIndex) => {
+      const complexity = paths.reduce((total, equationPath) => {
+        const coefficients = equationPath[thresholdIndex] || []
+        return total + coefficients.filter(coefficient =>
+          Math.abs(coefficient) > 1e-10
+        ).length
+      }, 0)
 
-    return baseModels.map(m => ({ ...m, selected: m === currentModel }))
-  }, [results, featureNames])
+      const rmseValues = featureMetricValues.map(metric => metric.RMSE).filter(Number.isFinite)
+      const cvValues = featureMetricValues.map(metric => metric.CV).filter(Number.isFinite)
+      const aicValues = featureMetricValues.map(metric => metric.AIC).filter(Number.isFinite)
+      const bicValues = featureMetricValues.map(metric => metric.BIC).filter(Number.isFinite)
+      const average = values => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
+
+      const rmse = average(rmseValues)
+      return {
+        name: `λ=${threshold.toExponential(1)}`,
+        threshold,
+        complexity,
+        error: rmse,
+        rmse,
+        cv: average(cvValues),
+        aic: average(aicValues),
+        bic: average(bicValues),
+        pareto: false,
+        selected: false
+      }
+    })
+
+    for (const candidate of candidates) {
+      candidate.pareto = !candidates.some(other =>
+        other !== candidate &&
+        other.complexity <= candidate.complexity &&
+        other.error <= candidate.error &&
+        (other.complexity < candidate.complexity || other.error < candidate.error)
+      )
+    }
+
+    let selected = candidates[0]
+    if (config?.threshold !== undefined) {
+      selected = candidates.reduce((closest, candidate) =>
+        Math.abs(candidate.threshold - config.threshold) < Math.abs(closest.threshold - config.threshold)
+          ? candidate
+          : closest,
+      candidates[0])
+    }
+    selected.selected = true
+    return candidates
+  }, [results, featureNames, rawMetrics, config.threshold])
 
   useEffect(() => {
     if (!active || !results || !paretoRef.current) return
@@ -281,8 +320,11 @@ function ModelSelectionPanel({ data, results, config, active, loading, featureNa
 
   if (!active) return null
 
-  const currentActive = summary.active_terms?.[0] ||
-    results?.model?.coefficients?.[0]?.filter(c => Math.abs(c) > 1e-10).length || 4
+  const currentActive = summary.active_terms?.length
+    ? summary.active_terms.reduce((sum, count) => sum + count, 0)
+    : (results?.model?.coefficients || []).reduce((sum, coefficients) =>
+        sum + coefficients.filter(coefficient => Math.abs(coefficient) > 1e-10).length,
+      0)
 
   return (
     <div className="panel active" role="tabpanel" aria-label="Model Selection">
@@ -484,7 +526,7 @@ function ModelSelectionPanel({ data, results, config, active, loading, featureNa
           </ol>
 
           <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.5rem'}}>For Multi-Feature Systems:</h4>
-          <p>Each equation (d{x}/dt) is selected independently, but the library Θ(x) is shared across all equations. This means:</p>
+          <p>Each equation (dxᵢ/dt) is selected independently, but the library Θ(x) is shared across all equations. This means:</p>
           <ul style={{paddingLeft: '1.5rem', marginBottom: '1rem', lineHeight: '2'}}>
             <li>Feature xᵢ appears in multiple equations (coupling)</li>
             <li>Sparsity pattern can differ per equation</li>

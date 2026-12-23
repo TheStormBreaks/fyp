@@ -517,6 +517,122 @@ export function denormalizeCoefficients(coefficients, libraryNames, means, stds)
   return coefficients;
 }
 
+function solveRidgeRegression(inputRows, targets, alpha) {
+  const nFeatures = inputRows[0].length;
+  const nOutputs = targets[0].length;
+  const gram = Array(nFeatures).fill().map(() => Array(nFeatures).fill(0));
+  const rhs = Array(nFeatures).fill().map(() => Array(nOutputs).fill(0));
+
+  for (let i = 0; i < nFeatures; i++) {
+    for (let j = 0; j < nFeatures; j++) {
+      gram[i][j] = inputRows.reduce((sum, row) => sum + row[i] * row[j], 0);
+    }
+    if (i > 0) gram[i][i] += alpha;
+  }
+
+  for (let i = 0; i < nFeatures; i++) {
+    for (let j = 0; j < nOutputs; j++) {
+      rhs[i][j] = inputRows.reduce((sum, row, k) => sum + row[i] * targets[k][j], 0);
+    }
+  }
+
+  const augmented = gram.map((row, i) => [...row, ...rhs[i]]);
+  for (let i = 0; i < nFeatures; i++) {
+    let pivotRow = i;
+    for (let r = i + 1; r < nFeatures; r++) {
+      if (Math.abs(augmented[r][i]) > Math.abs(augmented[pivotRow][i])) pivotRow = r;
+    }
+    [augmented[i], augmented[pivotRow]] = [augmented[pivotRow], augmented[i]];
+
+    const pivot = augmented[i][i];
+    if (Math.abs(pivot) < 1e-12) continue;
+    for (let c = i; c < nFeatures + nOutputs; c++) augmented[i][c] /= pivot;
+    for (let r = 0; r < nFeatures; r++) {
+      if (r === i) continue;
+      const factor = augmented[r][i];
+      for (let c = i; c < nFeatures + nOutputs; c++) {
+        augmented[r][c] -= factor * augmented[i][c];
+      }
+    }
+  }
+
+  return Array(nFeatures).fill().map((_, i) =>
+    Array(nOutputs).fill().map((__, j) => augmented[i][nFeatures + j])
+  );
+}
+
+function fitLinearDynamics(X, alpha) {
+  if (X.length < 2) return null;
+  const inputRows = X.slice(0, -1).map(row => [1, ...row]);
+  const targets = X.slice(1);
+  const weights = solveRidgeRegression(inputRows, targets, alpha);
+  return weights;
+}
+
+function predictLinearDynamics(weights, x0, nSteps) {
+  if (!weights) return [];
+  const nFeatures = weights[0].length;
+  const predictions = [x0];
+  for (let i = 1; i < nSteps; i++) {
+    const input = [1, ...predictions[i - 1]];
+    predictions.push(Array(nFeatures).fill().map((_, outputIndex) =>
+      input.reduce((sum, value, inputIndex) => sum + value * weights[inputIndex][outputIndex], 0)
+    ));
+  }
+  return predictions;
+}
+
+function computePredictionMetrics(XTrue, XPred) {
+  if (!XTrue.length || !XPred.length) return { features: {}, overall: {} };
+  const nFeatures = XTrue[0].length;
+  const featureMetrics = {};
+  const allResiduals = [];
+
+  for (let j = 0; j < nFeatures; j++) {
+    const residuals = XTrue.map((row, i) => row[j] - (XPred[i]?.[j] ?? 0));
+    const meanTrue = XTrue.reduce((sum, row) => sum + row[j], 0) / XTrue.length;
+    const rss = residuals.reduce((sum, residual) => sum + residual * residual, 0);
+    const tss = XTrue.reduce((sum, row) => sum + (row[j] - meanTrue) ** 2, 0);
+    const residualMean = residuals.reduce((sum, residual) => sum + residual, 0) / residuals.length;
+    const residualVariance = residuals.reduce((sum, residual) => sum + (residual - residualMean) ** 2, 0) / residuals.length;
+    const residualStd = Math.sqrt(residualVariance);
+
+    allResiduals.push(...residuals);
+    featureMetrics[j] = {
+      RMSE: Math.sqrt(rss / residuals.length),
+      MAE: residuals.reduce((sum, residual) => sum + Math.abs(residual), 0) / residuals.length,
+      R2: tss > 0 ? 1 - rss / tss : 0,
+      residualMean,
+      residualStd,
+      confidence95Coverage: residuals.filter(residual =>
+        Math.abs(residual - residualMean) <= 1.96 * residualStd
+      ).length / residuals.length
+    };
+  }
+
+  const meanResidual = allResiduals.reduce((sum, residual) => sum + residual, 0) / allResiduals.length;
+  const overallVariance = allResiduals.reduce((sum, residual) => sum + (residual - meanResidual) ** 2, 0) / allResiduals.length;
+  const overallStd = Math.sqrt(overallVariance);
+  const overallRss = allResiduals.reduce((sum, residual) => sum + residual * residual, 0);
+  const trueValues = XTrue.flat();
+  const trueMean = trueValues.reduce((sum, value) => sum + value, 0) / trueValues.length;
+  const overallTss = trueValues.reduce((sum, value) => sum + (value - trueMean) ** 2, 0);
+
+  return {
+    features: featureMetrics,
+    overall: {
+      RMSE: Math.sqrt(overallRss / allResiduals.length),
+      MAE: allResiduals.reduce((sum, residual) => sum + Math.abs(residual), 0) / allResiduals.length,
+      R2: overallTss > 0 ? 1 - overallRss / overallTss : 0,
+      residualMean: meanResidual,
+      residualStd: overallStd,
+      confidence95Coverage: allResiduals.filter(residual =>
+        Math.abs(residual - meanResidual) <= 1.96 * overallStd
+      ).length / allResiduals.length
+    }
+  };
+}
+
 /**
  * Load and parse CSV data
  */
@@ -535,7 +651,7 @@ export async function loadCSV(url) {
 }
 
 /**
- * Default configuration for Lotka-Volterra
+ * Default SINDy configuration
  */
 export const DEFAULT_CONFIG = {
   threshold: 0.05,
@@ -551,114 +667,170 @@ export const DEFAULT_CONFIG = {
 /**
  * Run complete SINDy analysis pipeline
  */
-export async function runSINDyAnalysis(data, featureNames, config = {}) {
+export async function runSINDyAnalysis(data, featureNames, config = {}, timeColumn = 't', onProgress = () => {}) {
   const cfg = { ...DEFAULT_CONFIG, ...config };
 
-  // Extract time and state data
-  const t = data.map(d => d.Year);
-  const X = data.map(d => featureNames.map(f => d[f]));
-
-  // Train/Test temporal split (70/30)
-  const trainRatio = cfg.trainTestRatio || 0.7;
-  const nTotal = t.length;
-  const nTrain = Math.floor(nTotal * trainRatio);
-
-  // Split indices
-  const trainIndices = Array.from({ length: nTrain }, (_, i) => i);
-  const testIndices = Array.from({ length: nTotal - nTrain }, (_, i) => nTrain + i);
-
-  // Split data
-  const tTrain = trainIndices.map(i => t[i]);
-  const XTrain = trainIndices.map(i => X[i]);
-  const tTest = testIndices.map(i => t[i]);
-  const XTest = testIndices.map(i => X[i]);
-
-  // Normalize if requested (using training data statistics)
-  let XWork = XTrain;
-  let XTestNorm = XTest;
-  let normInfo = null;
-  if (cfg.normalizeData) {
-    const result = normalizeData(XTrain);
-    XWork = result.XNorm;
-    normInfo = { means: result.means, stds: result.stds };
-    // Normalize test data with training statistics
-    XTestNorm = XTest.map(row => row.map((val, j) => (val - result.means[j]) / result.stds[j]));
+  if (!data.every(row => Number.isFinite(row[timeColumn]))) {
+    throw new Error(`Time column "${timeColumn}" must contain numeric values`);
+  }
+  if (featureNames.length === 0) {
+    throw new Error('At least one numeric feature column is required');
   }
 
-  // Run SINDy on TRAINING data only
-  const model = new SINDy(cfg);
-  model.fit(XWork, tTrain);
+  const t = data.map(row => row[timeColumn]);
+  const X = data.map(row => featureNames.map(feature => row[feature]));
+  if (!X.every(row => row.every(value => Number.isFinite(value)))) {
+    throw new Error('All feature values must be numeric');
+  }
 
-  // Predict on training data
-  const dXdtPredTrain = model.predict(XWork);
-  const dXdtTrueTrain = model.computeDerivatives(XWork, tTrain, cfg.derivativeMethod);
+  const nTotal = X.length;
+  if (nTotal < 12) {
+    throw new Error('Chronological modeling requires at least 12 numeric rows');
+  }
 
-  // Predict on test data (for validation)
-  const dXdtPredTest = model.predict(XTestNorm);
-  const dXdtTrueTest = model.computeDerivatives(XTestNorm, tTest, cfg.derivativeMethod);
+  const nTrain = Math.max(6, Math.floor(nTotal * 0.70));
+  const nValidation = Math.max(3, Math.floor(nTotal * 0.15));
+  const nTest = nTotal - nTrain - nValidation;
+  if (nTest < 3) {
+    throw new Error('Dataset is too small to create training, validation, and test sets');
+  }
 
-  // Compute metrics on training data
-  const metrics = model.computeMetrics(XWork, tTrain, dXdtTrueTrain, dXdtPredTrain);
+  const tTrain = t.slice(0, nTrain);
+  const XTrain = X.slice(0, nTrain);
+  const tValidation = t.slice(nTrain, nTrain + nValidation);
+  const XValidation = X.slice(nTrain, nTrain + nValidation);
+  const tTest = t.slice(nTrain + nValidation);
+  const XTest = X.slice(nTrain + nValidation);
 
-  // Get equations
-  const equations = model.equations(featureNames);
+  onProgress('Splitting rows into training, validation, and test sets');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  onProgress('Preprocessing and normalizing training data');
+  await new Promise(resolve => setTimeout(resolve, 0));
 
-  // Coefficient paths for visualization (on training data)
-  const thresholds = Array.from({ length: 20 }, (_, i) => Math.pow(10, -3 + i * 0.15));
-  const { Theta } = model.buildLibrary(XWork);
-  const coefPaths = [];
-  for (let j = 0; j < XWork[0].length; j++) {
+  const trainNormalization = normalizeData(XTrain);
+  const XTrainNorm = trainNormalization.XNorm;
+  const XValidationNorm = XValidation.map(row =>
+    row.map((value, j) => (value - trainNormalization.means[j]) / trainNormalization.stds[j])
+  );
+
+  const thresholds = Array.from({ length: 20 }, (_, i) =>
+    Math.pow(10, -3 + i * 0.15)
+  );
+
+  onProgress('Selecting the STLSQ threshold using validation data');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  let selectedThreshold = cfg.threshold;
+  let selectedValidationRMSE = Infinity;
+  const thresholdResults = [];
+
+  for (const [thresholdIndex, threshold] of thresholds.entries()) {
+    onProgress(`Testing STLSQ threshold ${thresholdIndex + 1} of ${thresholds.length}`);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const candidate = new SINDy({ ...cfg, threshold });
+    candidate.fit(XTrainNorm, tTrain);
+    const XValidationPredNorm = candidate.integrate(XValidationNorm[0], tValidation);
+    const XValidationPred = XValidationPredNorm.map(row =>
+      row.map((value, j) => value * trainNormalization.stds[j] + trainNormalization.means[j])
+    );
+    const metrics = computePredictionMetrics(XValidation, XValidationPred);
+    thresholdResults.push({ threshold, rmse: metrics.overall.RMSE, r2: metrics.overall.R2 });
+    if (metrics.overall.RMSE < selectedValidationRMSE) {
+      selectedValidationRMSE = metrics.overall.RMSE;
+      selectedThreshold = threshold;
+    }
+  }
+
+  const trainAndValidationX = X.slice(0, nTrain + nValidation);
+  const trainAndValidationT = t.slice(0, nTrain + nValidation);
+  const finalNormalization = normalizeData(trainAndValidationX);
+  const trainAndValidationNorm = finalNormalization.XNorm;
+
+  const finalModel = new SINDy({ ...cfg, threshold: selectedThreshold });
+  onProgress('Fitting the governing equation');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  finalModel.fit(trainAndValidationNorm, trainAndValidationT);
+  const XTestNorm = XTest.map(row =>
+    row.map((value, j) => (value - finalNormalization.means[j]) / finalNormalization.stds[j])
+  );
+  const governingPredNorm = finalModel.integrate(XTestNorm[0], tTest);
+  const governingPred = governingPredNorm.map(row =>
+    row.map((value, j) => value * finalNormalization.stds[j] + finalNormalization.means[j])
+  );
+
+  const baselineWeights = fitLinearDynamics(trainAndValidationX, cfg.alpha);
+  const baselinePred = predictLinearDynamics(baselineWeights, XTest[0], XTest.length);
+
+  onProgress('Comparing test predictions and calculating accuracy');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const governingMetrics = computePredictionMetrics(XTest, governingPred);
+  const baselineMetrics = computePredictionMetrics(XTest, baselinePred);
+
+  const trainModel = new SINDy({ ...cfg, threshold: selectedThreshold });
+  trainModel.fit(XTrainNorm, tTrain);
+  const dXdtTrueTrain = trainModel.computeDerivatives(XTrainNorm, tTrain, cfg.derivativeMethod);
+  const dXdtPredTrain = trainModel.predict(XTrainNorm);
+  const metrics = trainModel.computeMetrics(XTrainNorm, tTrain, dXdtTrueTrain, dXdtPredTrain);
+  const equations = finalModel.equations(featureNames);
+
+  const { Theta } = trainModel.buildLibrary(XTrainNorm);
+  const coefPaths = featureNames.map((_, j) => {
     const y = dXdtTrueTrain.map(row => row[j]);
-    coefPaths.push(model.stlsqPath(Theta, y, thresholds));
-  }
+    return trainModel.stlsqPath(Theta, y, thresholds);
+  });
 
-  // Also get predictions for full trajectory (for time series plotting)
-  // We need to run the model on the full dataset for visualization
-  let XFull = X;
-  let XFullNorm = X;
-  if (cfg.normalizeData) {
-    const result = normalizeData(X);
-    XFullNorm = result.XNorm;
-  }
-  const modelFull = new SINDy(cfg);
-  modelFull.fit(XFullNorm, t);
-  const dXdtPredFull = modelFull.predict(XFullNorm);
-  const dXdtTrueFull = modelFull.computeDerivatives(XFullNorm, t, cfg.derivativeMethod);
-
-  // Test set predictions for ODE integration (using the model trained on train data)
-  // For the validation tab, we need to integrate the ODE from initial conditions
-  const X0Test = XTestNorm[0];
-  const XPredTest = model.integrate(X0Test, tTest);
-  const predData = {
-    t_pred: tTest,
-    X_pred: XPredTest
-  };
+  const XFullNorm = cfg.normalizeData
+    ? normalizeData(X).XNorm
+    : X;
+  const fullModel = new SINDy({ ...cfg, threshold: selectedThreshold });
+  fullModel.fit(XFullNorm, t);
 
   return {
     data: {
       t,
       X,
       featureNames,
-      dXdtTrue: dXdtTrueFull,
-      dXdtPred: dXdtPredFull,
-      // Train/test splits for validation
+      dXdtTrue: fullModel.computeDerivatives(XFullNorm, t, cfg.derivativeMethod),
+      dXdtPred: fullModel.predict(XFullNorm),
       t_train: tTrain,
       X_train: XTrain,
+      t_validation: tValidation,
+      X_validation: XValidation,
       t_test: tTest,
-      X_test: XTest
+      X_test: XTest,
+      trainEndIndex: nTrain,
+      validationEndIndex: nTrain + nValidation
     },
     model: {
       equationsRaw: equations,
       equationsNormalized: equations,
-      coefficients: model.coefficients,
-      libraryTerms: model.libraryTerms,
-      libraryNames: model.libraryNames,
-      threshold: cfg.threshold,
+      coefficients: finalModel.coefficients,
+      libraryTerms: finalModel.libraryTerms,
+      libraryNames: finalModel.libraryNames,
+      threshold: selectedThreshold,
       polyOrder: cfg.polyOrder,
       derivativeMethod: cfg.derivativeMethod
     },
     metrics,
-    prediction: predData, // For ODE validation
+    prediction: {
+      t_pred: tTest,
+      X_pred: governingPred
+    },
+    baseline: {
+      method: 'Chronological Linear Dynamics Ridge Regression',
+      t_pred: tTest,
+      X_pred: baselinePred
+    },
+    comparison: {
+      baseline: baselineMetrics,
+      governingEquation: governingMetrics,
+      selectedThreshold,
+      thresholdResults,
+      split: {
+        train: nTrain,
+        validation: nValidation,
+        test: nTest
+      }
+    },
     visualization: {
       libraryMatrix: Theta,
       coefficientPaths: {
@@ -668,10 +840,12 @@ export async function runSINDyAnalysis(data, featureNames, config = {}) {
       sparsityProfile: {
         thresholds,
         nTerms: thresholds.map((_, i) =>
-          coefPaths.flatMap(p => p[i]).filter(v => Math.abs(v) > 1e-10).length
+          coefPaths.flatMap(path => path[i] || []).filter(value =>
+            Math.abs(value) > 1e-10
+          ).length
         )
       }
     },
-    summary: model.getModelSummary(featureNames)
+    summary: finalModel.getModelSummary(featureNames)
   };
 }

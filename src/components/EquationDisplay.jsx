@@ -202,7 +202,7 @@ function EquationDisplay({ results, config, featureNames, dataMetadata }) {
               <div>
                 <h3 style={{fontSize: '1.1rem', fontWeight: '700'}}>Discovered Governing Equations</h3>
                 <p style={{fontSize: '0.75rem', color: 'var(--fg-muted)'}}>
-                  SINDy • λ={config.threshold} • {totalActiveTerms} active terms total • Avg R²≈{avgR2}
+                  SINDy • λ={results?.model?.threshold ?? config.threshold} • {totalActiveTerms} active terms total • Avg R²≈{avgR2}
                 </p>
               </div>
             </div>
@@ -343,7 +343,7 @@ function EquationDisplay({ results, config, featureNames, dataMetadata }) {
                     Threshold λ
                   </div>
                   <div style={{fontWeight: '600', color: 'var(--accent-tertiary)', fontFamily: 'monospace'}}>
-                    {config.threshold}
+                    {results?.model?.threshold ?? config.threshold}
                   </div>
                 </div>
 
