@@ -4,7 +4,7 @@ import * as d3 from 'd3'
 import MathExpression from './MathExpression'
 import { equationToLatex } from '../utils/equationFormat'
 
-function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFinalizeEquation, active, loading, featureNames, timeColumn }) {
+function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFinalizeEquation, onFinalizeThreshold, active, loading, featureNames, timeColumn }) {
   const paretoRef = useRef(null)
   const cvRef = useRef(null)
   const testComparisonRef = useRef(null)
@@ -15,6 +15,9 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
   const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
   const rawMetrics = results?.metrics || {}
   const summary = results?.summary || {}
+  const bestValidationThreshold = (results?.comparison?.thresholdResults || [])
+    .filter(candidate => Number.isFinite(candidate.rmse))
+    .reduce((best, candidate) => !best || candidate.rmse < best.rmse ? candidate : best, null)
   const isFinalized = finalizedThreshold != null &&
     Math.abs(finalizedThreshold - config.threshold) < 1e-12 &&
     Math.abs((results?.model?.threshold ?? Infinity) - finalizedThreshold) < 1e-12
@@ -82,28 +85,29 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
 
   useEffect(() => {
     if (!active || !results) return
-    renderTestSetComparison()
+    renderValidationPreview()
     if (!paretoRef.current) return
     renderParetoFront()
     renderMetricComparison()
   }, [active, results, selectedMetric, selectedEqIdx, featureNames, metrics, timeColumn])
 
-  const renderTestSetComparison = () => {
+  const renderValidationPreview = () => {
     const container = testComparisonRef.current
     if (!container) return
 
     d3.select(container).selectAll('*').remove()
 
-    const times = results?.data?.t_test || []
-    const actualValues = results?.data?.X_test || []
-    const sindyValues = results?.prediction?.X_pred || []
-    const traditionalValues = results?.baseline?.X_pred || []
+    const validationPrediction = results?.validationPrediction || {}
+    const times = validationPrediction.t || []
+    const actualValues = validationPrediction.X_actual || []
+    const sindyValues = validationPrediction.X_sindy_pred || []
+    const traditionalValues = validationPrediction.X_baseline_pred || []
     const featureIndex = Math.min(selectedEqIdx, Math.max(featureNames.length - 1, 0))
     const feature = featureNames[featureIndex]
     if (!times.length || !actualValues.length || !feature) {
       d3.select(container).append('p')
         .style('color', 'var(--fg-muted)')
-        .text('Actual values are not available yet.')
+        .text('Validation forecasts are not available yet.')
       return
     }
 
@@ -121,7 +125,7 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
         dash: null
       },
       {
-        name: 'SINDy',
+        name: `SINDy · λ=${validationPrediction.sindyThreshold ?? results?.model?.threshold}`,
         values: sindyValues.map(row => row?.[featureIndex]),
         color: '#22d3ee',
         dash: null
@@ -153,7 +157,7 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
       .attr('width', '100%')
       .attr('height', '100%')
       .attr('role', 'img')
-      .attr('aria-label', `${feature}: actual values, SINDy prediction, and ${results?.baseline?.method || 'traditional regression'} prediction`)
+      .attr('aria-label', `${feature} validation values compared with the current SINDy threshold and ${results?.baseline?.method || 'traditional regression'}`)
       .attr('viewBox', `0 0 ${width} 260`)
       .style('touch-action', 'none')
       .style('cursor', 'grab')
@@ -172,7 +176,7 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
       .attr('fill', 'var(--fg-primary)')
       .style('font-size', '12px')
       .style('font-weight', '700')
-      .text(`${feature}: actual vs SINDy vs ${results?.baseline?.method || 'regression'}`)
+      .text(`${feature} validation: actual vs SINDy vs ${results?.baseline?.method || 'regression'}`)
     chart.append('text')
       .attr('x', plotWidth / 2)
       .attr('y', plotHeight + 38)
@@ -558,12 +562,12 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
         </div>
 
         <div style={{marginBottom: '1rem'}}>
-          <h4 style={{marginBottom: '0.5rem'}}>Actual values and model predictions</h4>
+          <h4 style={{marginBottom: '0.5rem'}}>Validation preview at current λ</h4>
           <div className="chart-container" style={{height: '260px', position: 'relative'}}>
             <div ref={testComparisonRef} style={{width: '100%', height: '100%'}} />
           </div>
           <p style={{margin: '0.5rem 0 0', color: 'var(--fg-muted)', fontSize: '0.8rem'}}>
-            The traditional regression ({baselineMethod}) is chosen automatically for this dataset. Compare both prediction lines with the actual values.
+            Model Selection uses this validation split to compare λ values; the test set stays reserved until the equation is finalized. Regression baseline: {baselineMethod}.
           </p>
         </div>
 
@@ -586,6 +590,17 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
             >
               {isFinalized ? 'Governing equation finalized' : 'Finalize governing equation'}
             </button>
+            {bestValidationThreshold && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onFinalizeThreshold(bestValidationThreshold.threshold)}
+                disabled={loading || !results}
+                style={{marginTop: '0.5rem'}}
+              >
+                Use best validation λ ({bestValidationThreshold.threshold.toPrecision(3)})
+              </button>
+            )}
             <p role="status" style={{fontSize: '0.75rem', color: isFinalized ? 'var(--success)' : 'var(--fg-muted)', margin: '0.5rem 0'}}>
               {isFinalized
                 ? `This equation (λ = ${finalizedThreshold}) is ready for validation.`

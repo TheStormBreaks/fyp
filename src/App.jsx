@@ -383,6 +383,10 @@ function App() {
                 config={config}
                 finalizedThreshold={finalizedThreshold}
                 onFinalizeEquation={() => setFinalizedThreshold(config.threshold)}
+                onFinalizeThreshold={threshold => {
+                  setConfig(previous => ({ ...previous, threshold }))
+                  setFinalizedThreshold(threshold)
+                }}
                 active={currentStep === 5}
                 loading={loading}
                 featureNames={featureNames}

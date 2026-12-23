@@ -766,14 +766,17 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
     : XValidation;
 
   const thresholdCandidateCount = featureNames.length > 8 ? 3 : 5;
-  const thresholds = Array.from({ length: thresholdCandidateCount }, (_, i) =>
+  const thresholdGrid = Array.from({ length: thresholdCandidateCount }, (_, i) =>
     Math.pow(10, MIN_THRESHOLD_EXPONENT + (i * THRESHOLD_EXPONENT_RANGE) / (thresholdCandidateCount - 1))
   );
+  const thresholds = [...new Set([...thresholdGrid, cfg.threshold])].sort((a, b) => a - b);
 
   onProgress('Evaluating STLSQ threshold candidates on validation data');
   await new Promise(resolve => setTimeout(resolve, 0));
   let selectedThreshold = cfg.threshold;
   const thresholdResults = [];
+  let bestValidationCandidate = null;
+  let selectedValidationPredictions = null;
 
   for (const [thresholdIndex, threshold] of thresholds.entries()) {
     const thresholdLog = {
@@ -793,6 +796,16 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
     );
     const metrics = computePredictionMetrics(XValidation, XValidationPred);
     thresholdResults.push({ threshold, rmse: metrics.overall.RMSE, r2: metrics.overall.R2 });
+    if (!bestValidationCandidate || metrics.overall.RMSE < bestValidationCandidate.rmse) {
+      bestValidationCandidate = {
+        threshold,
+        rmse: metrics.overall.RMSE,
+        predictions: XValidationPred
+      };
+    }
+    if (Math.abs(threshold - cfg.threshold) < 1e-12) {
+      selectedValidationPredictions = XValidationPred;
+    }
     onProgress({
       ...thresholdLog,
       stage: `Completed STLSQ threshold λ=${threshold.toPrecision(4)} (${thresholdIndex + 1}/${thresholds.length})`,
@@ -839,6 +852,7 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
     return {
       ...candidate,
       weights,
+      validationPredictions: predictions,
       validationRMSE: metrics.overall.RMSE,
       validationR2: metrics.overall.R2
     };
@@ -902,6 +916,14 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
       X_test: XTest,
       trainEndIndex: nTrain,
       validationEndIndex: nTrain + nValidation
+    },
+    validationPrediction: {
+      t: tValidation,
+      X_actual: XValidation,
+      X_sindy_pred: selectedValidationPredictions || bestValidationCandidate?.predictions || [],
+      sindyThreshold: selectedValidationPredictions ? cfg.threshold : bestValidationCandidate?.threshold,
+      bestSindyThreshold: bestValidationCandidate?.threshold,
+      X_baseline_pred: selectedBaseline.validationPredictions
     },
     model: {
       equationsRaw: equations,
