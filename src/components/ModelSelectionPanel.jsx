@@ -1,14 +1,11 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react'
-import { Brain, BarChart2, Trophy, Filter, ChevronRight, Award, Target, Search } from 'lucide-react'
+import { Brain, BarChart2, Trophy, ChevronRight, Search } from 'lucide-react'
 import * as d3 from 'd3'
 import MathExpression from './MathExpression'
 import { equationToLatex } from '../utils/equationFormat'
 
 function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFinalizeEquation, onFinalizeThreshold, active, loading, featureNames, timeColumn }) {
-  const paretoRef = useRef(null)
-  const cvRef = useRef(null)
   const testComparisonRef = useRef(null)
-  const [selectedMetric, setSelectedMetric] = useState('rmse')
   const [showDetails, setShowDetails] = useState(true)
   const [selectedEqIdx, setSelectedEqIdx] = useState(0)
 
@@ -31,65 +28,10 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
     return m
   }, [rawMetrics, featureNames])
 
-  // Generate model candidates for visualization
-  const modelCandidates = useMemo(() => {
-    const visualization = results?.visualization?.coefficientPaths
-    const thresholds = visualization?.thresholds || []
-    const paths = visualization?.paths || []
-    if (!thresholds.length || !paths.length) return []
-
-    const validationResults = results?.comparison?.thresholdResults || []
-
-    const candidates = thresholds.map((threshold, thresholdIndex) => {
-      const complexity = paths.reduce((total, equationPath) => {
-        const coefficients = equationPath[thresholdIndex] || []
-        return total + coefficients.filter(coefficient =>
-          Math.abs(coefficient) > 1e-10
-        ).length
-      }, 0)
-
-      const validationResult = validationResults.find(result =>
-        Math.abs(result.threshold - threshold) < 1e-12
-      )
-      if (!Number.isFinite(validationResult?.rmse)) return null
-
-      return {
-        name: `λ=${threshold.toExponential(1)}`,
-        threshold,
-        complexity,
-        rmse: validationResult.rmse,
-        r2: validationResult.r2,
-        pareto: false,
-        selected: false
-      }
-    }).filter(Boolean)
-
-    for (const candidate of candidates) {
-      candidate.pareto = !candidates.some(other =>
-        other !== candidate &&
-        other.complexity <= candidate.complexity &&
-        other.rmse <= candidate.rmse &&
-        (other.complexity < candidate.complexity || other.rmse < candidate.rmse)
-      )
-    }
-
-    const selectedCandidate = candidates.reduce((closest, candidate) =>
-      Math.abs(candidate.threshold - (results?.model?.threshold ?? config.threshold)) <
-      Math.abs(closest.threshold - (results?.model?.threshold ?? config.threshold))
-        ? candidate
-        : closest,
-    candidates[0])
-    selectedCandidate.selected = true
-    return candidates
-  }, [results, config.threshold])
-
   useEffect(() => {
     if (!active || !results) return
     renderValidationPreview()
-    if (!paretoRef.current) return
-    renderParetoFront()
-    renderMetricComparison()
-  }, [active, results, selectedMetric, selectedEqIdx, featureNames, metrics, timeColumn])
+  }, [active, results, selectedEqIdx, featureNames, timeColumn])
 
   const renderValidationPreview = () => {
     const container = testComparisonRef.current
@@ -258,269 +200,6 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
     svg.call(zoom)
   }
 
-  const renderParetoFront = () => {
-    const container = paretoRef.current
-    if (!container) return
-
-    d3.select(container).selectAll('*').remove()
-
-    const models = modelCandidates
-    if (!models.length) return
-
-    const margin = { top: 30, right: 150, bottom: 60, left: 70 }
-    const width = container.clientWidth - margin.left - margin.right
-    const height = 350 - margin.top - margin.bottom
-
-    if (width <= 0) return
-
-    const svg = d3.select(container)
-      .append('svg')
-      .attr('width', '100%')
-      .attr('height', '100%')
-      .attr('viewBox', `0 0 ${width + margin.left + margin.right} ${height + margin.top + margin.bottom}`)
-      .append('g')
-      .attr('transform', `translate(${margin.left},${margin.top})`)
-
-    const x = d3.scaleLinear()
-      .domain([0, d3.max(models, d => d.complexity) * 1.1])
-      .nice()
-      .range([0, width])
-
-    const y = d3.scaleLinear()
-      .domain([0, d3.max(models, d => d.rmse) * 1.1])
-      .nice()
-      .range([height, 0])
-
-    const color = d3.scaleOrdinal()
-      .domain(['pareto', 'dominated', 'selected'])
-      .range(['var(--success)', 'var(--fg-muted)', 'var(--accent-tertiary)'])
-
-    // Grid
-    svg.append('g')
-      .call(d3.axisLeft(y).tickSize(-width).tickFormat(''))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-
-    svg.append('g')
-      .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x).tickSize(-height).tickFormat(''))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-
-    // Axes
-    svg.append('g')
-      .call(d3.axisLeft(y).ticks(6))
-      .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-
-    svg.append('g')
-      .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x).ticks(8))
-      .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '11px')
-
-    // Axis labels
-    svg.append('text')
-      .attr('x', width/2).attr('y', height + 45)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)')
-      .style('font-size', '12px').text('Model Complexity (Number of Terms)')
-
-    svg.append('text')
-      .attr('transform', 'rotate(-90)')
-      .attr('x', -height/2).attr('y', -50)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)')
-      .style('font-size', '12px').text('Validation RMSE')
-
-    // Pareto front line
-    const paretoModels = models.filter(m => m.pareto).sort((a, b) => a.complexity - b.complexity)
-    if (paretoModels.length > 1) {
-      const paretoLine = d3.line()
-        .x(d => x(d.complexity))
-        .y(d => y(d.rmse))
-        .curve(d3.curveMonotoneX)
-
-      svg.append('path')
-        .datum(paretoModels)
-        .attr('fill', 'none')
-        .attr('stroke', 'var(--success)')
-        .attr('stroke-width', 2)
-        .attr('stroke-dasharray', '6,4')
-        .attr('d', paretoLine)
-
-      svg.append('text')
-        .attr('x', x(paretoModels[paretoModels.length - 1].complexity) + 10)
-        .attr('y', y(paretoModels[paretoModels.length - 1].rmse) - 10)
-        .attr('fill', 'var(--success)')
-        .style('font-size', '11px')
-        .style('font-weight', '600')
-        .text('Pareto Front')
-    }
-
-    // Models
-    const tooltip = d3.select('body').append('div')
-      .attr('class', 'chart-tooltip')
-      .style('opacity', 0)
-      .style('position', 'absolute')
-      .style('background', 'var(--bg-secondary)')
-      .style('border', '1px solid var(--border)')
-      .style('border-radius', '8px')
-      .style('padding', '0.75rem 1rem')
-      .style('font-size', '0.8rem')
-      .style('pointer-events', 'none')
-      .style('z-index', 1000)
-
-    svg.selectAll('.model-point')
-      .data(models)
-      .enter()
-      .append('circle')
-      .attr('class', 'model-point')
-      .attr('cx', d => x(d.complexity))
-      .attr('cy', d => y(d.rmse))
-      .attr('r', d => d.selected ? 10 : d.pareto ? 7 : 5)
-      .attr('fill', d => color(d.selected ? 'selected' : d.pareto ? 'pareto' : 'dominated'))
-      .attr('stroke', d => d.selected ? 'var(--fg-primary)' : 'transparent')
-      .attr('stroke-width', d => d.selected ? 3 : 0)
-      .style('cursor', 'pointer')
-      .style('opacity', d => d.selected ? 1 : 0.7)
-      .on('mouseover', function(event, d) {
-        d3.select(this).attr('r', d => d.selected ? 12 : d.pareto ? 9 : 7)
-        tooltip.style('opacity', 1)
-          .html(`
-            <div class="tooltip-title">${d.name}</div>
-            <div class="tooltip-row"><span class="tooltip-label">Complexity:</span><span class="tooltip-value">${d.complexity} terms</span></div>
-            <div class="tooltip-row"><span class="tooltip-label">Validation RMSE:</span><span class="tooltip-value">${d.rmse.toPrecision(4)}</span></div>
-            <div class="tooltip-row"><span class="tooltip-label">Validation R²:</span><span class="tooltip-value">${Number.isFinite(d.r2) ? d.r2.toPrecision(4) : 'N/A'}</span></div>
-            <div class="tooltip-row"><span class="tooltip-label">Status:</span><span class="tooltip-value" style="color: ${d.selected ? 'var(--accent-tertiary)' : d.pareto ? 'var(--success)' : 'var(--fg-muted)'}">${d.selected ? 'SELECTED' : d.pareto ? 'PARETO OPTIMAL' : 'DOMINATED'}</span></div>
-          `)
-          .style('left', (event.pageX + 15) + 'px')
-          .style('top', (event.pageY - 10) + 'px')
-      })
-      .on('mouseout', function(event, d) {
-        d3.select(this).attr('r', d => d.selected ? 10 : d.pareto ? 7 : 5)
-        tooltip.style('opacity', 0)
-      })
-
-    // Legend
-    const legend = svg.append('g')
-      .attr('transform', `translate(${width + 20}, 0)`)
-
-    const legendItems = [
-      { label: 'Selected Model', color: 'var(--accent-tertiary)', r: 10 },
-      { label: 'Pareto Optimal', color: 'var(--success)', r: 7 },
-      { label: 'Dominated', color: 'var(--fg-muted)', r: 5 }
-    ]
-
-    legendItems.forEach((item, i) => {
-      const g = legend.append('g').attr('transform', `translate(0, ${i * 28})`)
-      g.append('circle').attr('cx', 0).attr('cy', 0).attr('r', item.r).attr('fill', item.color)
-      g.append('text').attr('x', 15).attr('y', 4).attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text(item.label)
-    })
-
-    // Title
-    svg.append('text')
-      .attr('x', width/2).attr('y', -10)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
-      .style('font-size', '13px').style('font-weight', '600')
-      .text('Pareto Front: Accuracy vs Complexity')
-  }
-
-  const renderMetricComparison = () => {
-    const container = cvRef.current
-    if (!container) return
-
-    d3.select(container).selectAll('*').remove()
-
-    const models = modelCandidates
-    if (!models.length) return
-
-    const margin = { top: 30, right: 30, bottom: 60, left: 80 }
-    const width = container.clientWidth - margin.left - margin.right
-    const height = 250 - margin.top - margin.bottom
-
-    if (width <= 0) return
-
-    const svg = d3.select(container)
-      .append('svg')
-      .attr('width', '100%')
-      .attr('height', '100%')
-      .attr('viewBox', `0 0 ${width + margin.left + margin.right} ${height + margin.top + margin.bottom}`)
-      .append('g')
-      .attr('transform', `translate(${margin.left},${margin.top})`)
-
-    const metric = selectedMetric
-    const values = models.map(model => model[metric]).filter(Number.isFinite)
-    const baselineValue = metric === 'rmse'
-      ? results?.baseline?.validationRMSE
-      : results?.baseline?.validationR2
-    if (Number.isFinite(baselineValue)) values.push(baselineValue)
-    if (!values.length) return
-
-    const [minValue, maxValue] = d3.extent(values)
-    const valuePadding = (maxValue - minValue) * 0.1 || 0.1
-    const yDomain = metric === 'r2'
-      ? [Math.min(0, minValue - valuePadding), Math.max(0, maxValue + valuePadding)]
-      : [0, maxValue + valuePadding]
-
-    const x = d3.scaleBand()
-      .domain(models.map(m => m.name))
-      .range([0, width])
-      .padding(0.3)
-
-    const y = d3.scaleLinear()
-      .domain(yDomain)
-      .nice()
-      .range([height, 0])
-
-    const color = d3.scaleOrdinal()
-      .domain(models.map(m => m.name))
-      .range(models.map(m => m.selected ? 'var(--accent-tertiary)' : m.pareto ? 'var(--success)' : 'var(--accent-primary)'))
-
-    svg.append('g')
-      .call(d3.axisLeft(y).ticks(5))
-      .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-
-    svg.append('g')
-      .attr('transform', `translate(0,${height})`)
-      .call(d3.axisBottom(x))
-      .selectAll('text')
-      .attr('fill', 'var(--fg-secondary)')
-      .style('font-size', '9px')
-      .attr('transform', 'rotate(-45)')
-      .style('text-anchor', 'end')
-
-    svg.append('line')
-      .attr('x1', 0).attr('x2', width)
-      .attr('y1', y(0)).attr('y2', y(0))
-      .attr('stroke', 'var(--border)')
-      .attr('stroke-width', 1)
-
-    svg.selectAll('.bar')
-      .data(models)
-      .enter()
-      .append('rect')
-      .attr('class', 'bar')
-      .attr('x', d => x(d.name))
-      .attr('y', d => Math.min(y(0), y(d[metric])))
-      .attr('width', x.bandwidth())
-      .attr('height', d => Math.abs(y(d[metric]) - y(0)))
-      .attr('fill', d => color(d.name))
-      .attr('rx', 3)
-      .style('cursor', 'pointer')
-      .style('opacity', d => d.selected ? 1 : 0.8)
-
-    if (Number.isFinite(baselineValue)) {
-      svg.append('line')
-        .attr('x1', 0).attr('x2', width)
-        .attr('y1', y(baselineValue)).attr('y2', y(baselineValue))
-        .attr('stroke', 'var(--warning)')
-        .attr('stroke-width', 2)
-        .attr('stroke-dasharray', '5,4')
-      svg.append('text')
-        .attr('x', width - 2)
-        .attr('y', y(baselineValue) - 5)
-        .attr('text-anchor', 'end')
-        .attr('fill', 'var(--warning)')
-        .style('font-size', '9px')
-        .text(`${results?.baseline?.method || 'Regression'} ${metric === 'rmse' ? 'RMSE' : 'R²'}`)
-    }
-  }
-
   if (!active) return null
 
   const currentActive = summary.active_terms?.length
@@ -539,15 +218,6 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
             Model Selection & Validation
           </div>
           <div style={{display: 'flex', gap: '0.5rem', alignItems: 'center'}}>
-            <select
-              className="input"
-              value={selectedMetric}
-              onChange={(e) => setSelectedMetric(e.target.value)}
-              style={{width: 'auto', minWidth: '120px'}}
-            >
-              <option value="rmse">Validation RMSE</option>
-              <option value="r2">Validation R²</option>
-            </select>
             <select
               className="input"
               value={selectedEqIdx}
@@ -632,42 +302,6 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
             </div>
           </div>
 
-          <div className="card" style={{flex: 1, minWidth: '200px', padding: '1rem'}}>
-            <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem'}}>
-              <span style={{color: '#10b981'}}><Award className="w-5 h-5" /></span>
-              <span style={{fontWeight: '600'}}>Pareto Optimal</span>
-            </div>
-            <div style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '2'}}>
-              <div>✓ Best accuracy for given complexity</div>
-              <div>✓ Not dominated by any other model</div>
-              <div>✓ λ = {config.threshold} in optimal plateau region</div>
-              <div style={{marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border)'}}>
-                <strong>Principle:</strong> Occam's Razor — simplest model that explains the data
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Pareto Front */}
-        <div style={{marginBottom: '1.5rem'}}>
-          <h4 style={{marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-            <span style={{color: '#10b981'}}><Target className="w-4 h-4" /></span>
-            Pareto Front: Accuracy vs Complexity Trade-off
-          </h4>
-          <div className="chart-container" style={{height: '380px', position: 'relative'}}>
-            <div ref={paretoRef} style={{width: '100%', height: '100%'}} />
-          </div>
-        </div>
-
-        {/* Metric Comparison */}
-        <div style={{marginBottom: '1.5rem'}}>
-          <h4 style={{marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-            <span style={{color: '#22d3ee'}}><BarChart2 className="w-4 h-4" /></span>
-            Validation metric by threshold: {selectedMetric === 'rmse' ? 'RMSE (lower is better)' : 'R² (higher is better)'}
-          </h4>
-          <div className="chart-container" style={{height: '280px', position: 'relative'}}>
-            <div ref={cvRef} style={{width: '100%', height: '100%'}} />
-          </div>
         </div>
       </div>
 

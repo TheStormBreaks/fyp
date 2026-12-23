@@ -25,7 +25,6 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
   const predictionRef = useRef(null)
   const variableLegendRef = useRef(null)
   const predictionTrajectoryRef = useRef(null)
-  const paretoFrontRef = useRef(null)
   const [viewMode, setViewMode] = useState('validation')
   const [validationFeatureIndex, setValidationFeatureIndex] = useState(0)
   const [copied, setCopied] = useState(false)
@@ -48,10 +47,7 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
     else if (viewMode === 'timeseries') renderTimeSeriesComparison()
     else if (viewMode === 'residuals') renderResiduals()
     else if (viewMode === 'legend') renderVariableLegend()
-    else if (viewMode === 'validation') {
-      renderValidation()
-      renderParetoFront()
-    }
+    else if (viewMode === 'validation') renderValidation()
   }, [active, data, results, viewMode, config, featureNames, timeColumn, finalizedThreshold, hasFinalizedModel, validationFeatureIndex])
 
   const renderPhasePortrait = () => {
@@ -745,152 +741,6 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
     svg.call(zoom)
   }
 
-  const renderParetoFront = () => {
-    const container = paretoFrontRef.current
-    if (!container) return
-
-    d3.select(container).selectAll('*').remove()
-
-    const margin = { top: 30, right: 30, bottom: 50, left: 60 }
-    const width = container.clientWidth - margin.left - margin.right
-    const height = 280 - margin.top - margin.bottom
-
-    const svg = d3.select(container)
-      .append('svg')
-      .attr('width', '100%')
-      .attr('height', '100%')
-      .attr('viewBox', `0 0 ${width + margin.left + margin.right} ${height + margin.top + margin.bottom}`)
-      .append('g')
-      .attr('transform', `translate(${margin.left},${margin.top})`)
-
-    const vizData = results?.visualization || {}
-    const coefPaths = vizData.coefficientPaths || {}
-    const sparsityProfile = vizData.sparsityProfile || {}
-    const thresholds = coefPaths.thresholds || sparsityProfile.thresholds || []
-    const nTerms = sparsityProfile.nTerms || []
-    const thresholdResults = results?.comparison?.thresholdResults || []
-    const thresholdMetrics = thresholds.map((threshold, index) => {
-      const score = thresholdResults.find(result =>
-        Math.abs(result.threshold - threshold) < 1e-12
-      )
-      return Number.isFinite(score?.rmse) && Number.isFinite(nTerms[index])
-        ? { threshold, rmse: score.rmse, nTerms: nTerms[index], index }
-        : null
-    }).filter(Boolean)
-
-    if (!thresholdMetrics.length) {
-      svg.append('text').attr('x', width/2).attr('y', height/2)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '12px')
-        .text('Validation scores are not available for these thresholds yet.')
-      return
-    }
-
-    // Find Pareto optimal points
-    const paretoPoints = thresholdMetrics.filter(candidate =>
-      !thresholdMetrics.some(other =>
-        other !== candidate &&
-        other.rmse <= candidate.rmse &&
-        other.nTerms <= candidate.nTerms &&
-        (other.rmse < candidate.rmse || other.nTerms < candidate.nTerms)
-      )
-    )
-
-    const [minRmse, maxRmse] = d3.extent(thresholdMetrics, point => point.rmse)
-    const rmsePadding = (maxRmse - minRmse) * 0.08 || Math.abs(maxRmse || 1) * 0.08
-    const xScale = d3.scaleLinear()
-      .domain([Math.max(0, minRmse - rmsePadding), maxRmse + rmsePadding])
-      .nice()
-      .range([0, width])
-    const yScale = d3.scaleLinear().domain([0, d3.max(thresholdMetrics, point => point.nTerms) * 1.1 || 10]).nice().range([height, 0])
-    const thresholdExtent = d3.extent(thresholdMetrics, point => point.threshold)
-    const colorScale = d3.scaleLog()
-      .domain(thresholdExtent[0] === thresholdExtent[1]
-        ? [thresholdExtent[0] / 1.01, thresholdExtent[1] * 1.01]
-        : thresholdExtent)
-      .range(['var(--success)', 'var(--warning)'])
-
-    svg.append('g').call(d3.axisLeft(yScale).tickSize(-width).tickFormat(''))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(xScale).tickSize(-height).tickFormat(d3.format('.3f')).ticks(6))
-      .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-
-    svg.append('g').call(d3.axisLeft(yScale).ticks(6))
-      .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-    svg.append('g').attr('transform', `translate(0,${height})`).call(d3.axisBottom(xScale).tickFormat(d3.format('.3f')).ticks(6))
-      .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-
-    svg.append('text').attr('x', width/2).attr('y', height + 40)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Validation RMSE (lower is better)')
-    svg.append('text').attr('transform', 'rotate(-90)').attr('x', -height/2).attr('y', -45)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Number of Active Terms (Sparsity)')
-
-    svg.append('text').attr('x', width/2).attr('y', -15)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '12px').style('font-weight', '700')
-      .text('Measured Validation RMSE vs Model Complexity')
-
-    svg.selectAll('.all-point').data(thresholdMetrics)
-      .enter().append('circle').attr('class', 'all-point')
-      .attr('cx', d => xScale(d.rmse)).attr('cy', d => yScale(d.nTerms))
-      .attr('r', 4).attr('fill', d => colorScale(d.threshold)).attr('opacity', 0.4).attr('stroke', 'none')
-
-    const paretoSorted = [...paretoPoints].sort((a, b) => a.rmse - b.rmse)
-    if (paretoSorted.length > 1) {
-      const paretoLine = d3.line().x(d => xScale(d.rmse)).y(d => yScale(d.nTerms)).curve(d3.curveMonotoneX)
-      svg.append('path').datum(paretoSorted).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2)
-        .attr('stroke-dasharray', '6,3').attr('d', paretoLine)
-    }
-
-    svg.selectAll('.pareto-point').data(paretoPoints).enter().append('circle').attr('class', 'pareto-point')
-      .attr('cx', d => xScale(d.rmse)).attr('cy', d => yScale(d.nTerms))
-      .attr('r', 7).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2.5)
-
-    const currentThreshold = config?.threshold || 0.05
-    const currentPoint = thresholdMetrics.reduce((closest, point) =>
-      Math.abs(point.threshold - currentThreshold) < Math.abs(closest.threshold - currentThreshold)
-        ? point
-        : closest,
-    thresholdMetrics[0])
-    if (currentPoint) {
-      const currentError = currentPoint.rmse
-      const currentNTerms = currentPoint.nTerms
-
-      svg.append('circle').attr('cx', xScale(currentError)).attr('cy', yScale(currentNTerms))
-        .attr('r', 14).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2).attr('stroke-dasharray', '8,4').style('opacity', 0.6)
-      svg.append('circle').attr('cx', xScale(currentError)).attr('cy', yScale(currentNTerms))
-        .attr('r', 10).attr('fill', 'var(--accent-tertiary)').attr('stroke', 'var(--bg-primary)').attr('stroke-width', 3)
-
-      const labelX = xScale(currentError) + 16
-      const labelY = yScale(currentNTerms) + 4
-      const labelText = `λ = ${currentPoint.threshold.toPrecision(3)} (${currentNTerms} terms, RMSE=${currentError.toPrecision(3)})`
-      const labelWidth = labelText.length * 6 + 8
-
-      svg.append('rect').attr('x', labelX - 4).attr('y', labelY - 14).attr('width', labelWidth).attr('height', 18).attr('rx', 4).attr('fill', 'var(--accent-tertiary)').attr('opacity', 0.9)
-      svg.append('text').attr('x', labelX).attr('y', labelY).attr('fill', 'var(--bg-primary)').style('font-size', '10px').style('font-weight', '600').text(labelText)
-      svg.append('line').attr('x1', labelX - 2).attr('y1', labelY - 18).attr('x2', xScale(currentError) + 10).attr('y2', yScale(currentNTerms) - 4).attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2)
-    }
-
-    // Legend
-    const legend = svg.append('g').attr('transform', `translate(${width - 120}, 20)`)
-    legend.append('text').attr('x', 0).attr('y', 0).attr('fill', 'var(--fg-secondary)').style('font-size', '10px').style('font-weight', '600').text('Threshold (λ)')
-    const legendGradient = svg.append('defs').append('linearGradient').attr('id', 'threshold-gradient').attr('x1', '0%').attr('y1', '100%').attr('x2', '0%').attr('y2', '0%')
-    legendGradient.append('stop').attr('offset', '0%').attr('stop-color', 'var(--success)')
-    legendGradient.append('stop').attr('offset', '100%').attr('stop-color', 'var(--warning)')
-    legend.append('rect').attr('x', 0).attr('y', 15).attr('width', 15).attr('height', 80).attr('fill', 'url(#threshold-gradient)')
-    const legendScale = d3.scaleLog().domain(colorScale.domain()).range([95, 15])
-    const legendAxis = d3.axisRight(legendScale).ticks(4).tickFormat(d3.format('.0e'))
-    legend.append('g').attr('transform', 'translate(15, 15)').call(legendAxis).selectAll('text').attr('fill', 'var(--fg-muted)').style('font-size', '8px')
-
-    const explanationLines = [
-      'Pareto optimal points (outlined) use measured validation RMSE and active-term counts',
-      'Color encodes threshold λ: green = low λ (dense) → yellow = high λ (sparse)',
-      'The selected threshold is marked with a ring; adjust λ to refresh validation results.'
-    ]
-    explanationLines.forEach((line, i) => {
-      svg.append('text').attr('x', width/2).attr('y', height + 65 + i * 14)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '9px').style('line-height', '1.3').text(line)
-    })
-  }
-
   const copyLaTeX = () => {
     const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
     const latex = equations.map(eq => equationToLatex(eq, featureNames)).join('\\\\')
@@ -1064,10 +914,10 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
           </div>
         )}
 
-        {/* Threshold Calculation Details & Pareto Front - Only in Validation Mode */}
+        {/* Threshold Calculation Details - Only in Validation Mode */}
         {viewMode === 'validation' && (
           <div className="card" style={{marginBottom: '1rem', padding: '1rem', background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)'}}>
-            <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem'}}>
+            <div style={{display: 'grid', gridTemplateColumns: '1fr', gap: '1.5rem'}}>
               {/* STLSQ Algorithm Step-by-Step */}
               <div style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)', minHeight: '380px'}}>
                 <h4 style={{color: 'var(--fg-primary)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
@@ -1135,14 +985,6 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
                 </div>
               </div>
 
-              {/* Pareto Front Visualization - Larger */}
-              <div style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
-                <h4 style={{color: 'var(--fg-primary)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-                  <span style={{color: 'var(--accent-primary)'}}><BarChart2 className="w-4 h-4" /></span>
-                  Measured Validation RMSE vs Model Complexity
-                </h4>
-                <div ref={paretoFrontRef} style={{width: '100%', height: '340px'}} />
-              </div>
             </div>
           </div>
         )}
