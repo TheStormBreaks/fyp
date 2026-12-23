@@ -264,6 +264,7 @@ function App() {
               featureNames={featureNames}
               timeColumn={timeColumn}
               config={config}
+              onConfigChange={handleConfigChange}
             />
             <LibraryPanel
               data={data}

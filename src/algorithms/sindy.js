@@ -137,30 +137,38 @@ export class SINDy {
       }
     } else if (method === 'savgol') {
       // Simplified Savitzky-Golay (5-point, 2nd order polynomial)
-      // Coefficients for 1st derivative: [-2, -1, 0, 1, 2] / 10
+      // Coefficients for 1st derivative: [-2, -1, 0, 1, 2] / (10 * dt)
       const coeffs = [-0.2, -0.1, 0, 0.1, 0.2];
       const halfWindow = 2;
 
       for (let i = 0; i < nSamples; i++) {
+        const isInterior = i >= halfWindow && i < nSamples - halfWindow;
+        const localSteps = isInterior
+          ? Array.from({ length: 2 * halfWindow }, (_, step) => t[i - halfWindow + step + 1] - t[i - halfWindow + step])
+          : [];
+        const referenceStep = localSteps[0];
+        const hasUniformSpacing = localSteps.length > 0 && localSteps.every(step =>
+          Math.abs(step - referenceStep) <= 1e-8 * Math.max(1, Math.abs(referenceStep))
+        );
+
+        if (!hasUniformSpacing) {
+          const left = i === 0 ? 0 : i - 1;
+          const right = i === nSamples - 1 ? nSamples - 1 : i + 1;
+          const dt = t[right] - t[left];
+          for (let j = 0; j < nFeatures; j++) {
+            dXdt[i][j] = (X[right][j] - X[left][j]) / dt;
+          }
+          continue;
+        }
+
         for (let j = 0; j < nFeatures; j++) {
           let sum = 0;
-          let count = 0;
           for (let k = -halfWindow; k <= halfWindow; k++) {
             const idx = i + k;
-            if (idx >= 0 && idx < nSamples) {
-              sum += coeffs[k + halfWindow] * X[idx][j];
-              count++;
-            }
+            sum += coeffs[k + halfWindow] * X[idx][j];
           }
-          if (count > 0) {
-            dXdt[i][j] = sum;
-          }
+          dXdt[i][j] = sum / referenceStep;
         }
-      }
-      // Fix boundaries with finite differences
-      for (let j = 0; j < nFeatures; j++) {
-        dXdt[0][j] = (X[1][j] - X[0][j]) / (t[1] - t[0]);
-        dXdt[nSamples - 1][j] = (X[nSamples - 1][j] - X[nSamples - 2][j]) / (t[nSamples - 1] - t[nSamples - 2]);
       }
     } else if (method === 'spline') {
       // Cubic spline interpolation (simplified - use finite diff as fallback)
@@ -707,11 +715,18 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
   onProgress('Preprocessing and normalizing training data');
   await new Promise(resolve => setTimeout(resolve, 0));
 
-  const trainNormalization = normalizeData(XTrain);
+  const identityNormalization = X => ({
+    XNorm: X,
+    means: Array(X[0].length).fill(0),
+    stds: Array(X[0].length).fill(1)
+  });
+  const trainNormalization = cfg.normalizeData ? normalizeData(XTrain) : identityNormalization(XTrain);
   const XTrainNorm = trainNormalization.XNorm;
-  const XValidationNorm = XValidation.map(row =>
-    row.map((value, j) => (value - trainNormalization.means[j]) / trainNormalization.stds[j])
-  );
+  const XValidationNorm = cfg.normalizeData
+    ? XValidation.map(row =>
+      row.map((value, j) => (value - trainNormalization.means[j]) / trainNormalization.stds[j])
+    )
+    : XValidation;
 
   const thresholds = Array.from({ length: 20 }, (_, i) =>
     Math.pow(10, -3 + i * 0.15)
@@ -742,7 +757,9 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
 
   const trainAndValidationX = X.slice(0, nTrain + nValidation);
   const trainAndValidationT = t.slice(0, nTrain + nValidation);
-  const finalNormalization = normalizeData(trainAndValidationX);
+  const finalNormalization = cfg.normalizeData
+    ? normalizeData(trainAndValidationX)
+    : identityNormalization(trainAndValidationX);
   const trainAndValidationNorm = finalNormalization.XNorm;
 
   const finalModel = new SINDy({ ...cfg, threshold: selectedThreshold });

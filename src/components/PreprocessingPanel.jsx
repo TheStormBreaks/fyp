@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react'
 import { Filter, ArrowRight, Info, ChevronDown, ChevronUp } from 'lucide-react'
 import * as d3 from 'd3'
+import { SINDy, normalizeData } from '../algorithms/sindy'
 
 // Dynamic color scale generator
 function generateColors(n) {
@@ -18,117 +19,93 @@ function generateColors(n) {
   return colors
 }
 
-// Compute derivatives for N features
-function computeDerivatives(data, featureNames, timeColumn, method) {
-  const t = data.map(d => d[timeColumn])
-  const n = data.length
-  const nFeatures = featureNames.length
-  const derivatives = {}
-
-  // Extract feature data
-  const featureData = {}
-  featureNames.forEach(f => {
-    featureData[f] = data.map(d => d[f])
-  })
-
-  const result = {}
-  featureNames.forEach(f => {
-    result[f] = new Array(n).fill(0)
-  })
-
-  if (method === 'finite_diff') {
-    // Central differences
-    for (let i = 1; i < n - 1; i++) {
-      const dt = t[i+1] - t[i-1]
-      featureNames.forEach(f => {
-        result[f][i] = (featureData[f][i+1] - featureData[f][i-1]) / dt
-      })
-    }
-    // Boundaries - forward/backward difference
-    featureNames.forEach(f => {
-      result[f][0] = (featureData[f][1] - featureData[f][0]) / (t[1] - t[0])
-      result[f][n-1] = (featureData[f][n-1] - featureData[f][n-2]) / (t[n-1] - t[n-2])
-    })
-  } else if (method === 'savgol') {
-    // Simplified Savitzky-Golay (window=5, poly=2)
-    const window = 5
-    const half = Math.floor(window / 2)
-    // Coefficients for 1st derivative, 2nd order poly, 5 points
-    const coeffs = [-2, -1, 0, 1, 2].map(x => x / 10)
-
-    for (let i = 0; i < n; i++) {
-      featureNames.forEach(f => {
-        let sum = 0, count = 0
-        for (let j = -half; j <= half; j++) {
-          const idx = i + j
-          if (idx >= 0 && idx < n) {
-            const dt = t[idx] - t[i]
-            if (dt !== 0 || j === 0) {
-              const coeff = j / 10
-              sum += coeff * featureData[f][idx]
-              count++
-            }
-          }
-        }
-        if (count > 0) {
-          result[f][i] = sum
-        }
-      })
-    }
-    // Smooth boundaries
-    featureNames.forEach(f => {
-      result[f][0] = (featureData[f][1] - featureData[f][0]) / (t[1] - t[0])
-    })
-  } else if (method === 'spline') {
-    // Cubic spline approximation
-    featureNames.forEach(f => {
-      const y = featureData[f]
-      const h = []
-      for (let i = 0; i < n - 1; i++) {
-        h.push(t[i+1] - t[i])
-      }
-
-      // Solve tridiagonal system for second derivatives (simplified)
-      const alpha = new Array(n).fill(0)
-      for (let i = 1; i < n - 1; i++) {
-        alpha[i] = 3 * ((y[i+1] - y[i]) / h[i] - (y[i] - y[i-1]) / h[i-1])
-      }
-
-      const l = new Array(n).fill(1)
-      const mu = new Array(n).fill(0)
-      const z = new Array(n).fill(0)
-
-      for (let i = 1; i < n - 1; i++) {
-        l[i] = 2 * (t[i+1] - t[i-1]) - h[i-1] * mu[i-1]
-        mu[i] = h[i] / l[i]
-        z[i] = (alpha[i] - h[i-1] * z[i-1]) / l[i]
-      }
-
-      const c = new Array(n).fill(0)
-      for (let i = n - 2; i >= 0; i--) {
-        c[i] = z[i] - mu[i] * c[i+1]
-      }
-
-      // Compute first derivatives
-      for (let i = 0; i < n - 1; i++) {
-        const b = (y[i+1] - y[i]) / h[i] - h[i] * (c[i+1] + 2 * c[i]) / 3
-        result[f][i] = b
-      }
-      result[f][n-1] = result[f][n-2]
-    })
-  }
-
-  return { t, derivatives: result }
+function formatNumber(value) {
+  if (!Number.isFinite(value)) return 'N/A'
+  return Number(value).toPrecision(5)
 }
 
-function PreprocessingPanel({ data, results, active, loading, featureNames, timeColumn, config }) {
+function computeDerivatives(data, featureNames, timeColumn, method) {
+  const t = data.map(row => row[timeColumn])
+  const X = data.map(row => featureNames.map(feature => row[feature]))
+  const model = new SINDy({ derivativeMethod: method })
+  const derivativeMatrix = model.computeDerivatives(X, t, method)
+  const derivatives = Object.fromEntries(featureNames.map((feature, index) => [
+    feature,
+    derivativeMatrix.map(row => row[index])
+  ]))
+  return { t, derivatives }
+}
+
+function derivativeSubstitution(method, rowIndex, featureIndex, X, t, derivative) {
+  const value = index => formatNumber(X[index][featureIndex])
+  const last = X.length - 1
+
+  if (method === 'savgol' && rowIndex >= 2 && rowIndex < last - 1) {
+    const steps = Array.from({ length: 4 }, (_, offset) =>
+      t[rowIndex - 1 + offset] - t[rowIndex - 2 + offset]
+    )
+    const step = steps[0]
+    const uniform = steps.every(interval =>
+      Math.abs(interval - step) <= 1e-8 * Math.max(1, Math.abs(step))
+    )
+    if (uniform) {
+      const terms = [
+        `-0.2×${value(rowIndex - 2)}`,
+        `-0.1×${value(rowIndex - 1)}`,
+        `+0.1×${value(rowIndex + 1)}`,
+        `+0.2×${value(rowIndex + 2)}`
+      ]
+      return `(${terms.join(' ')}) / ${formatNumber(step)} = ${formatNumber(derivative)}`
+    }
+  }
+
+  const left = rowIndex === 0 ? 0 : rowIndex - 1
+  const right = rowIndex === last ? last : rowIndex + 1
+  return `(${value(right)} − ${value(left)}) / (${formatNumber(t[right])} − ${formatNumber(t[left])}) = ${formatNumber(derivative)}`
+}
+
+function PreprocessingPanel({ data, results, active, loading, featureNames, timeColumn, config, onConfigChange }) {
   const chartRef = useRef(null)
-  const [derivativeMethod, setDerivativeMethod] = useState(config?.derivativeMethod || 'savgol')
   const [showNormalized, setShowNormalized] = useState(false)
   const [selectedFeature, setSelectedFeature] = useState(featureNames[0] || null)
+  const [walkthroughIndex, setWalkthroughIndex] = useState(2)
   const [showMethods, setShowMethods] = useState(true)
   const [showWhyNormalize, setShowWhyNormalize] = useState(true)
   const [showPipeline, setShowPipeline] = useState(true)
+  const derivativeMethod = config?.derivativeMethod || 'savgol'
+
+  const walkthrough = useMemo(() => {
+    if (!data?.length || !featureNames.length || !timeColumn) return null
+
+    const nTrain = Math.min(data.length, Math.max(6, Math.floor(data.length * 0.70)))
+    const nValidation = Math.min(data.length - nTrain, Math.max(3, Math.floor(data.length * 0.15)))
+    const nTest = data.length - nTrain - nValidation
+    const trainingRows = data.slice(0, nTrain)
+    const rawTrainingX = trainingRows.map(row => featureNames.map(feature => row[feature]))
+    const normalization = normalizeData(rawTrainingX)
+    const normalizeEnabled = config?.normalizeData !== false
+    const modelX = normalizeEnabled ? normalization.XNorm : rawTrainingX
+    const trainingTimes = trainingRows.map(row => row[timeColumn])
+    const model = new SINDy({ ...config, derivativeMethod })
+    const derivativeMatrix = model.computeDerivatives(modelX, trainingTimes, derivativeMethod)
+    const sampleIndex = Math.min(Math.max(0, walkthroughIndex), trainingRows.length - 1)
+    const library = model.buildLibrary([modelX[sampleIndex]])
+
+    return {
+      nTrain,
+      nValidation,
+      nTest,
+      trainingRows,
+      rawTrainingX,
+      normalization,
+      normalizeEnabled,
+      modelX,
+      trainingTimes,
+      derivativeMatrix,
+      sampleIndex,
+      library
+    }
+  }, [data, featureNames, timeColumn, config, derivativeMethod, walkthroughIndex])
 
   // Initialize selected feature
   useEffect(() => {
@@ -295,6 +272,25 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
   const colors = generateColors(featureNames.length)
   const colorMap = {}
   featureNames.forEach((f, i) => { colorMap[f] = colors[i] })
+  const pipelineSteps = walkthrough ? [
+    { icon: '📊', title: 'Raw data', detail: `${data.length} sorted rows · ${featureNames.length} state variables` },
+    { icon: '✂️', title: 'Chronological split', detail: `Train ${walkthrough.nTrain} · Val ${walkthrough.nValidation} · Test ${walkthrough.nTest}` },
+    { icon: '📐', title: 'Train scaling', detail: walkthrough.normalizeEnabled ? 'z-score using training rows only' : 'off · raw state values used' },
+    { icon: '🔧', title: 'Derivative + library', detail: `${derivativeMethod} · ${walkthrough.library.termNames.length} candidate terms` }
+  ] : []
+  const sampleIndex = walkthrough?.sampleIndex ?? 0
+  const selectedRawX = walkthrough?.rawTrainingX[sampleIndex] || []
+  const selectedModelX = walkthrough?.modelX[sampleIndex] || []
+  const selectedDerivative = walkthrough?.derivativeMatrix[sampleIndex] || []
+  const libraryRows = walkthrough?.library.termNames.slice(0, 12).map((term, index) => ({
+    term,
+    value: walkthrough.library.termValues[index][0]
+  })) || []
+  const derivativeMethodFormula = derivativeMethod === 'savgol'
+    ? 'Uniform interior points: ẋᵢ ≈ (−0.2xᵢ₋₂ − 0.1xᵢ₋₁ + 0.1xᵢ₊₁ + 0.2xᵢ₊₂) / Δt. Edges or uneven time steps use finite differences.'
+    : derivativeMethod === 'spline'
+      ? 'This implementation currently uses finite differences as the spline fallback.'
+      : 'Interior points: ẋᵢ ≈ (xᵢ₊₁ − xᵢ₋₁) / (tᵢ₊₁ − tᵢ₋₁); endpoints use one-sided differences.'
 
   return (
     <div className="panel active" role="tabpanel" aria-label="Preprocessing">
@@ -312,12 +308,12 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
             <select
               className="input"
               value={derivativeMethod}
-              onChange={(e) => setDerivativeMethod(e.target.value)}
+              onChange={(e) => onConfigChange('derivativeMethod', e.target.value)}
               style={{width: 'auto', minWidth: '200px'}}
             >
               <option value="savgol">Savitzky-Golay (Smooth)</option>
               <option value="finite_diff">Finite Differences</option>
-              <option value="spline">Cubic Spline</option>
+              <option value="spline">Cubic Spline (finite-difference fallback)</option>
             </select>
           </div>
           <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
@@ -338,7 +334,7 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
               onChange={(e) => setShowNormalized(e.target.checked)}
               style={{width: '18px', height: '18px', accentColor: 'var(--accent-primary)'}}
             />
-            Show Normalized
+            Normalize chart display
           </label>
         </div>
 
@@ -374,9 +370,8 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
               <p><strong>Cons:</strong> Window size tradeoff, edge effects</p>
 
               <h4 style={{color: 'var(--fg-primary)', marginTop: '1rem', marginBottom: '0.5rem'}}>Cubic Splines</h4>
-              <p>Piecewise cubic interpolation with continuous derivatives</p>
-              <p style={{marginTop: '0.5rem'}}><strong>Pros:</strong> Smooth, accurate derivatives</p>
-              <p><strong>Cons:</strong> Can overshoot, sensitive to outliers</p>
+              <p>The current implementation falls back to finite differences for this option.</p>
+              <p style={{marginTop: '0.5rem'}}><strong>Note:</strong> It does not currently fit a cubic spline.</p>
             </div>
           )}
         </div>
@@ -409,7 +404,6 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
         </div>
       </div>
 
-      {/* Pipeline Visualization - Dynamic for N features */}
       <div className="card">
         <div className="card-header">
           <div className="card-title" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
@@ -425,64 +419,132 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
         </div>
         {showPipeline && (
           <div style={{display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', padding: '1rem 0'}}>
-            <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
-              <div style={{
-                width: '80px', height: '80px', borderRadius: '50%',
-                background: 'var(--bg-tertiary)', border: '2px solid var(--border)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                fontSize: '1.5rem'
-              }}>📊</div>
-              <span style={{fontWeight: '600', textAlign: 'center'}}>Raw Data</span>
-              <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
-                {featureNames.map(f => <code key={f} style={{display: 'block', marginTop: '0.25rem'}}>{f}({timeColumn})</code>)}
-              </span>
-            </div>
-            <span style={{color: '#22d3ee', flexShrink: 0}}><ArrowRight className="w-6 h-6" /></span>
-            <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
-              <div style={{
-                width: '80px', height: '80px', borderRadius: '50%',
-                background: 'rgba(34, 211, 238, 0.1)', border: '2px solid var(--accent-primary)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                fontSize: '1.5rem'
-              }}>🔧</div>
-              <span style={{fontWeight: '600', textAlign: 'center', color: 'var(--accent-primary)'}}>
-                Derivative
-              </span>
-              <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
-                {featureNames.map(f => <code key={f} style={{display: 'block', marginTop: '0.25rem'}}>d{f}/dt</code>)}
-              </span>
-            </div>
-            <span style={{color: '#22d3ee', flexShrink: 0}}><ArrowRight className="w-6 h-6" /></span>
-            <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
-              <div style={{
-                width: '80px', height: '80px', borderRadius: '50%',
-                background: 'var(--bg-tertiary)', border: '2px solid var(--border)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                fontSize: '1.5rem'
-              }}>📐</div>
-              <span style={{fontWeight: '600', textAlign: 'center'}}>Normalize</span>
-              <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
-                (opt.) z-score
-              </span>
-            </div>
-            <span style={{color: '#22d3ee', flexShrink: 0}}><ArrowRight className="w-6 h-6" /></span>
-            <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
-              <div style={{
-                width: '80px', height: '80px', borderRadius: '50%',
-                background: 'rgba(168, 85, 247, 0.1)', border: '2px solid var(--accent-secondary)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                fontSize: '1.5rem'
-              }}>📚</div>
-              <span style={{fontWeight: '600', textAlign: 'center', color: 'var(--accent-secondary)'}}>
-                Library
-              </span>
-              <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>
-                Θ(x) = [1, x₁, x₂...]
-              </span>
-            </div>
+            {pipelineSteps.map((step, index) => (
+              <React.Fragment key={step.title}>
+                <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '150px'}}>
+                  <div style={{
+                    width: '64px', height: '64px', borderRadius: '50%',
+                    background: index === 3 ? 'rgba(168, 85, 247, 0.1)' : 'var(--bg-tertiary)',
+                    border: `2px solid ${index === 3 ? 'var(--accent-secondary)' : 'var(--border)'}`,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    fontSize: '1.4rem'
+                  }}>{step.icon}</div>
+                  <span style={{fontWeight: '600', textAlign: 'center'}}>{step.title}</span>
+                  <span style={{fontSize: '0.75rem', color: 'var(--fg-muted)', textAlign: 'center'}}>{step.detail}</span>
+                </div>
+                {index < pipelineSteps.length - 1 && (
+                  <span style={{color: 'var(--accent-primary)', flexShrink: 0}}><ArrowRight className="w-5 h-5" /></span>
+                )}
+              </React.Fragment>
+            ))}
           </div>
         )}
       </div>
+
+      {walkthrough && (
+        <div className="card" style={{marginTop: '1.5rem'}}>
+          <div className="card-header">
+            <div className="card-title">Worked example from your data</div>
+          </div>
+          <p style={{color: 'var(--fg-secondary)', marginBottom: '1rem'}}>
+            This uses a row from the training split. The same calculation is generated from every uploaded dataset.
+          </p>
+          <label style={{display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1rem'}}>
+            <span>Training row</span>
+            <input
+              type="range"
+              min="0"
+              max={Math.max(0, walkthrough.nTrain - 1)}
+              value={sampleIndex}
+              onChange={event => setWalkthroughIndex(Number(event.target.value))}
+              aria-label="Select training row for math example"
+            />
+            <code>row {sampleIndex + 1} of {walkthrough.nTrain} · {timeColumn} = {formatNumber(walkthrough.trainingTimes[sampleIndex])}</code>
+          </label>
+
+          <div style={{marginBottom: '0.75rem'}}>
+            <strong>State transformation:</strong>{' '}
+            <code>{walkthrough.normalizeEnabled ? 'zⱼ = (xⱼ − μⱼ,train) / σⱼ,train' : 'zⱼ = xⱼ (normalization disabled)'}</code>
+          </div>
+          <p style={{fontFamily: 'monospace', fontSize: '0.85rem', overflowWrap: 'anywhere', marginBottom: '0.75rem'}}>
+            {derivativeMethodFormula}
+          </p>
+          <div className="table-container" style={{overflowX: 'auto', marginBottom: '1.25rem'}}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>State variable</th>
+                  <th>Raw xⱼ</th>
+                  <th>Training μ</th>
+                  <th>Training σ</th>
+                  <th>Value used by SINDy</th>
+                  <th>Derivative substitution</th>
+                </tr>
+              </thead>
+              <tbody>
+                {featureNames.map((feature, featureIndex) => {
+                  const rawValue = selectedRawX[featureIndex]
+                  const mean = walkthrough.normalization.means[featureIndex]
+                  const std = walkthrough.normalization.stds[featureIndex]
+                  const modelValue = selectedModelX[featureIndex]
+                  const derivative = selectedDerivative[featureIndex]
+                  return (
+                    <tr key={feature}>
+                      <td><code>{feature}</code></td>
+                      <td>{formatNumber(rawValue)}</td>
+                      <td>{walkthrough.normalizeEnabled ? formatNumber(mean) : '—'}</td>
+                      <td>{walkthrough.normalizeEnabled ? formatNumber(std) : '—'}</td>
+                      <td>
+                        {walkthrough.normalizeEnabled
+                          ? `(${formatNumber(rawValue)} − ${formatNumber(mean)}) / ${formatNumber(std)} = ${formatNumber(modelValue)}`
+                          : formatNumber(modelValue)}
+                      </td>
+                      <td style={{fontFamily: 'monospace', fontSize: '0.8rem', minWidth: '280px', whiteSpace: 'normal'}}>
+                        {derivativeSubstitution(
+                          derivativeMethod,
+                          sampleIndex,
+                          featureIndex,
+                          walkthrough.modelX,
+                          walkthrough.trainingTimes,
+                          derivative
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <h4 style={{marginBottom: '0.5rem'}}>Candidate library row Θ(zᵢ)</h4>
+          <p style={{color: 'var(--fg-muted)', fontSize: '0.85rem', marginBottom: '0.75rem'}}>
+            The feature names x₁, x₂, … refer to these dataset columns:{' '}
+            {featureNames.map((feature, index) => (
+              <code key={feature} style={{marginRight: '0.5rem'}}>
+                x{index + 1}={feature} ({formatNumber(selectedModelX[index])})
+              </code>
+            ))}
+          </p>
+          <div className="table-container" style={{overflowX: 'auto'}}>
+            <table className="table">
+              <thead><tr><th>Library term</th><th>Value at this row</th></tr></thead>
+              <tbody>
+                {libraryRows.map(row => (
+                  <tr key={row.term}>
+                    <td><code>{row.term}</code></td>
+                    <td>{formatNumber(row.value)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {walkthrough.library.termNames.length > libraryRows.length && (
+            <p style={{color: 'var(--fg-muted)', fontSize: '0.8rem', marginTop: '0.5rem'}}>
+              Showing the first {libraryRows.length} of {walkthrough.library.termNames.length} candidate terms.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }
