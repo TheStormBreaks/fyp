@@ -2,6 +2,55 @@ import React, { useRef, useEffect, useState, useMemo } from 'react'
 import { Download, Eye, Code, Table, Database, Info, ChevronDown, ChevronUp } from 'lucide-react'
 import * as d3 from 'd3'
 import katex from 'katex'
+import MathExpression from './MathExpression'
+
+function equationToLatex(equation, featureNames) {
+  const [lhsText, ...rhsParts] = equation.split('=')
+  if (!rhsParts.length) return equation
+
+  const featureName = index => featureNames[Number(index) - 1] || `x${index}`
+  const escapeName = name => String(name)
+    .replace(/\\/g, '\\backslash ')
+    .replace(/([#$%&_{}])/g, '\\$1')
+    .replace(/\s+/g, '\\ ')
+  const lhsMatch = lhsText.trim().match(/^d(.+)\/dt$/)
+  const lhsName = lhsMatch
+    ? lhsMatch[1].replace(/^x(\d+)$/, (_, index) => featureName(index))
+    : lhsText.trim()
+
+  const rawRhs = rhsParts.join('=').trim()
+  const terms = []
+  let termStart = 0
+  let parentheses = 0
+  for (let index = 0; index < rawRhs.length; index += 1) {
+    const character = rawRhs[index]
+    if (character === '(') parentheses += 1
+    if (character === ')') parentheses -= 1
+    const exponentSign = /[eE]/.test(rawRhs[index - 1] || '') && /\d/.test(rawRhs[index - 2] || '')
+    if (parentheses === 0 && index > termStart && (character === '+' || character === '-') && !exponentSign) {
+      terms.push(rawRhs.slice(termStart, index).trim())
+      termStart = index
+    }
+  }
+  terms.push(rawRhs.slice(termStart).trim())
+
+  const termToLatex = term => {
+    let latex = term
+      .replace(/·|\*/g, '\\,\\cdot\\,')
+      .replace(/\b(sin|cos)\s*\(/g, '\\$1\\left(')
+      .replace(/\)/g, '\\right)')
+      .replace(/x(\d+)/g, (_, index) => `\\mathrm{${escapeName(featureName(index))}}`)
+    return latex.replace(/(\\mathrm\{[^}]+\})(?=\\mathrm\{)/g, '$1\\,')
+  }
+  const rows = []
+  for (let index = 0; index < terms.length; index += 3) {
+    const rowTerms = terms.slice(index, index + 3).map(termToLatex).join(' ')
+    rows.push(index === 0
+      ? `\\frac{d\\mathrm{${escapeName(lhsName)}}}{dt} &= ${rowTerms}`
+      : `&\\quad ${rowTerms}`)
+  }
+  return `\\begin{aligned}${rows.join('\\\\')}\\end{aligned}`
+}
 
 // KatexEquation component for rendering LaTeX with KaTeX
 function KatexEquation({ latex }) {
@@ -26,8 +75,8 @@ function KatexEquation({ latex }) {
 // Dynamic color scale generator
 function generateColors(n) {
   const baseColors = [
-    '#22d3ee', '#a855f7', '#f472b6', '#fbbf24', '#4ade80',
-    '#fb923c', '#818cf8', '#f87171', '#34d399', '#f472b6'
+    '#165693', '#008376', '#bc542a', '#8e5fa7', '#526260',
+    '#836419', '#4c86a8', '#9c6f54', '#428d66', '#8a6ca5'
   ]
   if (n <= baseColors.length) return baseColors.slice(0, n)
 
@@ -58,7 +107,7 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
   useEffect(() => {
     if (!active || !data || !chartRef.current || selectedFeatures.length === 0) return
     renderChart()
-  }, [active, data, viewMode, selectedFeatures, timeColumn, featureNames])
+  }, [active, data, results, compact, viewMode, selectedFeatures, timeColumn, featureNames])
 
   const renderChart = () => {
     const container = chartRef.current
@@ -72,9 +121,15 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
     const height = 400 - margin.top - margin.bottom
 
     if (width <= 0) return
-    const sampleStride = Math.max(1, Math.ceil(data.length / (width * 2)))
-    const chartData = data.filter((_, index) =>
-      index % sampleStride === 0 || index === data.length - 1
+    const trainEndIndex = results?.data?.trainEndIndex
+    const validationEndIndex = results?.data?.validationEndIndex
+    const overviewEndIndex = Number.isInteger(validationEndIndex) && validationEndIndex > 0
+      ? validationEndIndex
+      : data.length
+    const chartRows = compact ? data.slice(0, overviewEndIndex) : data
+    const sampleStride = Math.max(1, Math.ceil(chartRows.length / (width * 2)))
+    const chartData = chartRows.filter((_, index) =>
+      index % sampleStride === 0 || index === chartRows.length - 1
     )
 
     const svg = d3.select(container)
@@ -87,11 +142,11 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
 
     // Time scale
     const x = d3.scaleLinear()
-      .domain(d3.extent(data, d => d[timeColumn]))
+      .domain(d3.extent(chartRows, d => d[timeColumn]))
       .range([0, width])
 
     // Y scale - use all selected features
-    const allValues = selectedFeatures.flatMap(f => data.map(d => d[f]).filter(v => typeof v === 'number'))
+    const allValues = selectedFeatures.flatMap(f => chartRows.map(d => d[f]).filter(v => typeof v === 'number'))
     const yMin = d3.min(allValues)
     const yMax = d3.max(allValues)
     const yPadding = (yMax - yMin) * 0.1 || Math.abs(yMax) * 0.1 || 1
@@ -105,6 +160,49 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
     const colors = generateColors(featureNames.length)
     const colorMap = {}
     featureNames.forEach((f, i) => { colorMap[f] = colors[i] })
+
+    if (Number.isInteger(trainEndIndex) && trainEndIndex > 0 && trainEndIndex < chartRows.length) {
+      svg.append('rect')
+        .attr('x', x(chartRows[trainEndIndex][timeColumn]))
+        .attr('y', 0)
+        .attr('width', width - x(chartRows[trainEndIndex][timeColumn]))
+        .attr('height', height)
+        .attr('fill', '#eff6f2')
+
+      svg.append('text')
+        .attr('x', 8)
+        .attr('y', 16)
+        .attr('fill', 'var(--fg-secondary)')
+        .style('font-size', '11px')
+        .text('Training')
+      svg.append('text')
+        .attr('x', x(chartRows[trainEndIndex][timeColumn]) + 7)
+        .attr('y', 16)
+        .attr('fill', 'var(--fg-secondary)')
+        .style('font-size', '11px')
+        .text('Validation')
+    }
+
+    if (
+      !compact &&
+      Number.isInteger(validationEndIndex) &&
+      validationEndIndex > 0 &&
+      validationEndIndex < chartRows.length
+    ) {
+      const testStartX = x(chartRows[validationEndIndex][timeColumn])
+      svg.append('rect')
+        .attr('x', testStartX)
+        .attr('y', 0)
+        .attr('width', width - testStartX)
+        .attr('height', height)
+        .attr('fill', '#fff6eb')
+      svg.append('text')
+        .attr('x', testStartX + 7)
+        .attr('y', 16)
+        .attr('fill', 'var(--fg-secondary)')
+        .style('font-size', '11px')
+        .text('Test')
+    }
 
     // Grid lines
     svg.append('g')
@@ -332,6 +430,9 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
   const modelCoefficients = results?.model?.coefficients || []
   const activeCoefficientCount = modelCoefficients.flat().filter(value => Math.abs(value) > 1e-10).length
   const modelComparison = results?.comparison || {}
+  const visibleOverviewSamples = Number.isInteger(results?.data?.validationEndIndex) && results.data.validationEndIndex > 0
+    ? results.data.validationEndIndex
+    : data.length
 
   if (compact) {
     const metrics = [
@@ -345,7 +446,7 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
           <div className="overview-card-heading">
             <div>
               <h3>Observed dynamics</h3>
-              <p>{featureNames.length} variables · {data.length.toLocaleString()} samples · {results?.data?.X_test?.length || 0} held out for testing</p>
+              <p>{featureNames.length} variables · {compact ? visibleOverviewSamples.toLocaleString() : data.length.toLocaleString()} visible samples · {results?.data?.X_test?.length || 0} reserved for testing</p>
             </div>
             <button type="button" className="workspace-text-button" onClick={onInspectData}>
               Inspect data <ChevronDown aria-hidden="true" />
@@ -372,7 +473,13 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
             </div>
             <div className="overview-equations">
               {equations.length > 0
-                ? equations.map((equation, index) => <div key={index}>{equation}</div>)
+                ? equations.map((equation, index) => (
+                  <MathExpression
+                    key={index}
+                    displayMode
+                    latex={equationToLatex(equation, featureNames)}
+                  />
+                ))
                 : <p>Equations will appear after analysis finishes.</p>}
             </div>
             <p className="overview-card-footnote">

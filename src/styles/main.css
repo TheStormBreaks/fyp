@@ -1210,6 +1210,12 @@ body {
   overflow-wrap: anywhere;
 }
 
+.overview-equations .katex-display {
+  margin: 0.25rem 0;
+  overflow-x: auto;
+  text-align: left;
+}
+
 .overview-equations > div + div {
   margin-top: 7px;
   padding-top: 7px;
