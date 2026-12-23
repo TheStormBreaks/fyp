@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useMemo } from 'react'
+import React, { useRef, useEffect, useState } from 'react'
 import { Link2, Download, Copy, Check, ExternalLink, RefreshCw, Code, FileText, Share2, Database, Target, TrendingUp, FlaskConical, BarChart2, Braces, Zap } from 'lucide-react'
 import * as d3 from 'd3'
 import MathExpression from './MathExpression'
@@ -26,7 +26,8 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
   const variableLegendRef = useRef(null)
   const predictionTrajectoryRef = useRef(null)
   const paretoFrontRef = useRef(null)
-  const [viewMode, setViewMode] = useState('phase')
+  const [viewMode, setViewMode] = useState('validation')
+  const [validationFeatureIndex, setValidationFeatureIndex] = useState(0)
   const [copied, setCopied] = useState(false)
 
   const nFeatures = featureNames?.length || 2
@@ -35,46 +36,11 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
   const colors = generateColors(nFeatures)
   const colorMap = {}
   featureNames?.forEach((f, i) => { colorMap[f] = colors[i] })
-
-  // ========== VALIDATION COMPUTATIONS ==========
-
-  // Linear Regression Metrics for N features
-  const linearRegMetrics = useMemo(() => {
-    const t_test = results?.data?.t_test || []
-    const X_test = results?.data?.X_test || []
-    const XPred = results?.baseline?.X_pred || []
-    const comparison = results?.comparison?.baseline
-    if (!t_test.length || !X_test.length || !XPred.length || !comparison) {
-      return { features: {}, overall: {}, predictions: { t_test } }
-    }
-    const features = {}
-    const predictions = { t_test }
-    featureNames.forEach((name, index) => {
-      features[name] = comparison.features?.[index] || {}
-      predictions[`${name}Pred`] = XPred.map(row => row[index])
-      predictions[`${name}True`] = X_test.map(row => row[index])
-    })
-    return { features, overall: comparison.overall || {}, predictions }
-  }, [results, featureNames])
-
-  // ODE Integration Metrics for N features
-  const odeMetrics = useMemo(() => {
-    const t_test = results?.data?.t_test || []
-    const X_test = results?.data?.X_test || []
-    const XPred = results?.prediction?.X_pred || []
-    const comparison = results?.comparison?.governingEquation
-    if (!hasFinalizedModel || !t_test.length || !X_test.length || !XPred.length || !comparison) {
-      return { features: {}, overall: {}, predictions: { t_test } }
-    }
-    const features = {}
-    const predictions = { t_test }
-    featureNames.forEach((name, index) => {
-      features[name] = comparison.features?.[index] || {}
-      predictions[`${name}Pred`] = XPred.map(row => row[index])
-      predictions[`${name}True`] = X_test.map(row => row[index])
-    })
-    return { features, overall: comparison.overall || {}, predictions }
-  }, [results, featureNames, hasFinalizedModel])
+  const activeValidationFeatureIndex = Math.min(validationFeatureIndex, Math.max(featureNames.length - 1, 0))
+  const validationFeatureName = featureNames[activeValidationFeatureIndex]
+  const sindyTestMetrics = results?.comparison?.governingEquation?.features?.[activeValidationFeatureIndex] || {}
+  const baselineTestMetrics = results?.comparison?.baseline?.features?.[activeValidationFeatureIndex] || {}
+  const formatMetricValue = value => Number.isFinite(value) ? value.toPrecision(4) : 'N/A'
 
   useEffect(() => {
     if (!active || !data || !results) return
@@ -86,7 +52,7 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
       renderValidation()
       renderParetoFront()
     }
-  }, [active, data, results, viewMode, config, featureNames, timeColumn, finalizedThreshold, hasFinalizedModel])
+  }, [active, data, results, viewMode, config, featureNames, timeColumn, finalizedThreshold, hasFinalizedModel, validationFeatureIndex])
 
   const renderPhasePortrait = () => {
     const container = phaseRef.current
@@ -625,409 +591,158 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
 
     d3.select(container).selectAll('*').remove()
 
-    const vizData = results?.visualization || {}
-    const coefPaths = vizData.coefficientPaths || {}
-    const sparsityProfile = vizData.sparsityProfile || {}
-    const thresholds = coefPaths.thresholds || sparsityProfile.thresholds || []
-    const paths = coefPaths.paths || []
-    const nTerms = sparsityProfile.nTerms || []
+    const times = results?.data?.t_test || []
+    const actual = results?.data?.X_test || []
+    const baseline = results?.baseline?.X_pred || []
+    const sindy = results?.prediction?.X_pred || []
+    const featureIndex = activeValidationFeatureIndex
+    const feature = featureNames[featureIndex]
+    if (!times.length || !feature) {
+      d3.select(container).append('p')
+        .style('color', 'var(--fg-muted)')
+        .text('No test values available. Run analysis with a train/validation/test split.')
+      return
+    }
 
-    const margin = { top: 30, right: 25, bottom: 60, left: 65 }
-    const margin2 = { top: 10, right: 50, bottom: 60, left: 70 }
-    const width = container.clientWidth - margin.left - margin.right
-    const chartGap = 18
-    const chartWidth = (width - chartGap * 2) / 3
-    const height1 = 380 - margin.top - margin.bottom
-    const height2 = 420 - margin2.top - margin2.bottom
-    const totalHeight = height1 + margin.bottom + margin2.top + height2 + margin2.bottom
+    const margin = { top: 38, right: 28, bottom: 55, left: 70 }
+    const width = container.clientWidth
+    const plotWidth = width - margin.left - margin.right
+    const plotHeight = 320 - margin.top - margin.bottom
+    if (plotWidth <= 0) return
+
+    const series = [
+      { name: 'Actual', values: actual.map(row => row?.[featureIndex]), color: '#4ade80', dash: null },
+      {
+        name: `SINDy · λ=${results?.model?.threshold ?? finalizedThreshold}`,
+        values: hasFinalizedModel ? sindy.map(row => row?.[featureIndex]) : [],
+        color: '#22d3ee',
+        dash: null
+      },
+      {
+        name: results?.baseline?.method || 'Traditional regression',
+        values: baseline.map(row => row?.[featureIndex]),
+        color: '#f59e0b',
+        dash: '6,4'
+      }
+    ]
+    const values = series.flatMap(item => item.values).filter(Number.isFinite)
+    if (!values.length) return
+    const [minValue, maxValue] = d3.extent(values)
+    const valuePadding = minValue === maxValue
+      ? Math.abs(minValue || 1) * 0.1
+      : (maxValue - minValue) * 0.08
+    const timeExtent = d3.extent(times)
+    const timeDomain = timeExtent[0] === timeExtent[1]
+      ? [timeExtent[0] - 1, timeExtent[1] + 1]
+      : timeExtent
+    const x = d3.scaleLinear().domain(timeDomain).range([0, plotWidth])
+    const y = d3.scaleLinear()
+      .domain([minValue - valuePadding, maxValue + valuePadding])
+      .nice()
+      .range([plotHeight, 0])
 
     const svg = d3.select(container)
       .append('svg')
       .attr('width', '100%')
       .attr('height', '100%')
       .attr('role', 'img')
-      .attr('aria-label', 'Held-out test values: actual, regression predictions, and finalized governing-equation predictions')
-      .attr('viewBox', `0 0 ${width + margin.left + margin.right} ${totalHeight + margin.top}`)
-      .append('g')
-      .attr('transform', `translate(${margin.left},${margin.top})`)
+      .attr('aria-label', `${feature} test set: actual values compared with SINDy and ${results?.baseline?.method || 'traditional regression'}`)
+      .attr('viewBox', `0 0 ${width} 320`)
+      .style('touch-action', 'none')
+      .style('cursor', 'grab')
+    const chart = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`)
+    const xAxis = chart.append('g').attr('transform', `translate(0,${plotHeight})`)
+    const yAxis = chart.append('g')
+    xAxis.call(d3.axisBottom(x).ticks(8).tickFormat(d3.format('.3~g')))
+    yAxis.call(d3.axisLeft(y).ticks(6))
+    chart.selectAll('.tick text').attr('fill', 'var(--fg-secondary)')
+    chart.selectAll('.tick line').attr('stroke', 'var(--border)')
+    chart.append('text')
+      .attr('x', plotWidth / 2).attr('y', -16)
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
+      .style('font-size', '13px').style('font-weight', '700')
+      .text(`${feature} — Actual vs SINDy vs ${results?.baseline?.method || 'regression'}`)
+    chart.append('text')
+      .attr('x', plotWidth / 2).attr('y', plotHeight + 43)
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)')
+      .style('font-size', '10px').text(timeColumn || 'Time')
+    chart.append('text')
+      .attr('transform', 'rotate(-90)').attr('x', -plotHeight / 2).attr('y', -52)
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)')
+      .style('font-size', '10px').text('Value')
 
-    const t_test = results?.data?.t_test || []
-    const X_test = results?.data?.X_test || []
-
-    const linPred = linearRegMetrics.predictions || {}
-    const odePred = odeMetrics.predictions || {}
-    const testT = t_test
-
-    if (testT.length === 0) {
-      svg.append('text').attr('x', width/2).attr('y', height1/2)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '14px')
-        .text('No validation data available. Run analysis with train/test split.')
-      return
-    }
-
-    const actualData = testT.map((time, rowIndex) => {
-      const row = { [timeColumn]: time }
-      featureNames.forEach((name, featureIndex) => { row[name] = X_test[rowIndex]?.[featureIndex] })
-      return row
-    })
-    const linearData = testT.map((time, rowIndex) => {
-      const row = { [timeColumn]: time }
-      featureNames.forEach(name => { row[name] = linPred[`${name}Pred`]?.[rowIndex] })
-      return row
-    })
-    const governingData = testT.map((time, rowIndex) => {
-      const row = { [timeColumn]: time }
-      featureNames.forEach(name => { row[name] = hasFinalizedModel ? odePred[`${name}Pred`]?.[rowIndex] : undefined })
-      return row
-    })
-
-    const allValues = [actualData, linearData, governingData]
-      .flatMap(rows => featureNames.flatMap(name => rows.map(row => row[name]).filter(Number.isFinite)))
-    const [valueMin, valueMax] = d3.extent(allValues)
-    const valuePadding = valueMin === valueMax ? Math.abs(valueMin || 1) * 0.1 : (valueMax - valueMin) * 0.08
-    const yScale = d3.scaleLinear()
-      .domain([valueMin - valuePadding, valueMax + valuePadding])
-      .nice()
-      .range([height1, 0])
-
-    renderSimpleChart(svg, 0, chartWidth, height1, testT, yScale, 'Actual values', actualData, featureNames, timeColumn, colorMap)
-    renderSimpleChart(svg, chartWidth + chartGap, chartWidth, height1, testT, yScale, 'Regression predictions', linearData, featureNames, timeColumn, colorMap)
-    renderSimpleChart(
-      svg,
-      (chartWidth + chartGap) * 2,
-      chartWidth,
-      height1,
-      testT,
-      yScale,
-      hasFinalizedModel ? `Finalized SINDy · λ=${finalizedThreshold}` : 'Governing equation',
-      governingData,
-      featureNames,
-      timeColumn,
-      colorMap,
-      hasFinalizedModel ? null : 'Finalize an equation in Model Selection to see its predictions.'
+    const points = series.map(item =>
+      times.map((time, index) => ({ time, value: item.values[index] }))
     )
+    const line = d3.line()
+      .defined(point => Number.isFinite(point.value))
+      .x(point => x(point.time))
+      .y(point => y(point.value))
+      .curve(d3.curveMonotoneX)
+    const paths = series.map((item, index) => chart.append('path')
+      .datum(points[index])
+      .attr('fill', 'none')
+      .attr('stroke', item.color)
+      .attr('stroke-width', item.name === 'Actual' ? 2 : 2.5)
+      .attr('stroke-dasharray', item.dash)
+      .attr('d', line))
+    const actualPoints = chart.selectAll('.actual-test-point')
+      .data(points[0].filter(point => Number.isFinite(point.value)))
+      .enter()
+      .append('circle')
+      .attr('class', 'actual-test-point')
+      .attr('cx', point => x(point.time))
+      .attr('cy', point => y(point.value))
+      .attr('r', 2.5)
+      .attr('fill', series[0].color)
+    actualPoints.append('title')
+      .text(point => `${timeColumn || 'Time'}: ${point.time}\n${feature}: ${point.value}`)
 
-    // Prediction Comparison Table
-    let tableBottom = height1 + 40
-    if (testT.length > 0) {
-      const tableY = height1 + 40
-      const tableWidth = width
-      const rowHeight = 24
-      const headerHeight = 32
-      const metricsHeight = 80 + featureNames.length * 10
-      const numRows = testT.length
-      const tableHeight = metricsHeight + headerHeight + numRows * rowHeight
+    const legend = chart.append('g').attr('transform', 'translate(8, 8)')
+    series.forEach((item, index) => {
+      if (!item.values.length) return
+      const row = legend.append('g').attr('transform', `translate(${index * Math.max(145, plotWidth / 3)},0)`)
+      row.append('line')
+        .attr('x1', 0).attr('x2', 22).attr('y1', 0).attr('y2', 0)
+        .attr('stroke', item.color).attr('stroke-width', 2.5)
+        .attr('stroke-dasharray', item.dash)
+      row.append('text')
+        .attr('x', 28).attr('y', 4)
+        .attr('fill', item.color)
+        .style('font-size', '10px')
+        .text(item.name)
+    })
 
-      const tableGroup = svg.append('g').attr('transform', `translate(0, ${tableY})`)
-
-      tableGroup.append('rect').attr('x', 0).attr('y', 0)
-        .attr('width', tableWidth).attr('height', tableHeight)
-        .attr('fill', 'var(--bg-tertiary)').attr('stroke', 'var(--border)')
-        .attr('stroke-width', 1).attr('rx', 6)
-
-      // Summary metrics
-      tableGroup.append('rect').attr('x', 4).attr('y', 4)
-        .attr('width', tableWidth - 8).attr('height', metricsHeight - 8)
-        .attr('fill', 'var(--bg-secondary)').attr('stroke', 'var(--border)')
-        .attr('stroke-width', 1).attr('rx', 4)
-
-      tableGroup.append('text').attr('x', tableWidth / 2).attr('y', 22)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)')
-        .style('font-size', '12px').style('font-weight', '700')
-        .text('Model Performance Summary (Test Set) - Lower is Better')
-
-      // Compute metrics for each feature
-      const featureLinearMetrics = {}
-      const featureGoverningMetrics = {}
-      featureNames.forEach((f, idx) => {
-        const hareTrue = linPred[`${f}True`] || []
-        const hareLin = linPred[`${f}Pred`] || []
-        const hareOde = hasFinalizedModel ? odePred[`${f}Pred`] || [] : []
-        featureLinearMetrics[f] = hareLin.length ? {
-          RMSE: Math.sqrt(hareLin.reduce((sum, v, i) => sum + Math.pow(v - (hareTrue[i] || 0), 2), 0) / hareLin.length),
-          MAE: hareLin.reduce((sum, v, i) => sum + Math.abs(v - (hareTrue[i] || 0)), 0) / hareLin.length
-        } : { RMSE: null, MAE: null }
-        featureGoverningMetrics[f] = hasFinalizedModel && hareOde.length ? {
-          RMSE: Math.sqrt(hareOde.reduce((sum, v, i) => sum + Math.pow(v - (hareTrue[i] || 0), 2), 0) / hareOde.length),
-          MAE: hareOde.reduce((sum, v, i) => sum + Math.abs(v - (hareTrue[i] || 0)), 0) / hareOde.length
-        } : { RMSE: null, MAE: null }
-      })
-
-      const metricsCols = [
-        { label: 'Linear Regression', color: 'var(--warning)', x: tableWidth * 0.25 },
-        { label: 'Finalized SINDy', color: 'var(--success)', x: tableWidth * 0.75 }
-      ]
-      const formatMetric = value => Number.isFinite(value) ? value.toFixed(2) : 'N/A'
-
-      const metricRows = [
-        { label: 'Overall RMSE',
-          lin: formatMetric(linearRegMetrics.overall?.RMSE),
-          ode: formatMetric(odeMetrics.overall?.RMSE) },
-        { label: 'Overall MAE',
-          lin: formatMetric(linearRegMetrics.overall?.MAE),
-          ode: formatMetric(odeMetrics.overall?.MAE) }
-      ]
-      featureNames.forEach(f => {
-        metricRows.push({
-          label: `${f} RMSE`,
-          lin: Number.isFinite(featureLinearMetrics[f]?.RMSE) ? featureLinearMetrics[f].RMSE.toFixed(2) : 'N/A',
-          ode: Number.isFinite(featureGoverningMetrics[f]?.RMSE) ? featureGoverningMetrics[f].RMSE.toFixed(2) : 'N/A'
-        })
-        metricRows.push({
-          label: `${f} MAE`,
-          lin: Number.isFinite(featureLinearMetrics[f]?.MAE) ? featureLinearMetrics[f].MAE.toFixed(2) : 'N/A',
-          ode: Number.isFinite(featureGoverningMetrics[f]?.MAE) ? featureGoverningMetrics[f].MAE.toFixed(2) : 'N/A'
-        })
-      })
-
-      metricRows.forEach((m, idx) => {
-        const y = 38 + idx * 10
-        tableGroup.append('text').attr('x', tableWidth * 0.02).attr('y', y)
-          .attr('text-anchor', 'start').attr('fill', 'var(--fg-secondary)')
-          .style('font-size', '9px').style('font-weight', '500').text(m.label)
-        tableGroup.append('text').attr('x', metricsCols[0].x).attr('y', y)
-          .attr('text-anchor', 'middle').attr('fill', metricsCols[0].color)
-          .style('font-size', '10px').style('font-weight', '700').style('font-family', 'monospace').text(m.lin)
-        tableGroup.append('text').attr('x', metricsCols[1].x).attr('y', y)
-          .attr('text-anchor', 'middle').attr('fill', metricsCols[1].color)
-          .style('font-size', '10px').style('font-weight', '700').style('font-family', 'monospace').text(m.ode)
-      })
-
-      // Detailed table
-      const dataTableY = metricsHeight
-
-      const cols = [
-        { key: 'Time', width: 70, label: timeColumn },
-        ...featureNames.flatMap(f => [
-          { key: `${f}_True`, width: 100, label: `${f} True` },
-          { key: `${f}_Lin`, width: 110, label: `${f} LinReg` },
-          { key: `${f}_ODE`, width: 110, label: `${f} ODE` },
-          { key: `${f}_LinErr`, width: 80, label: `Lin Err` },
-          { key: `${f}_ODEErr`, width: 80, label: `ODE Err` }
-        ])
-      ]
-
-      let xPos = 0
-      const colPositions = cols.map(col => { const pos = xPos; xPos += col.width; return pos })
-
-      // Header
-      tableGroup.append('rect').attr('x', 0).attr('y', dataTableY)
-        .attr('width', tableWidth).attr('height', headerHeight)
-        .attr('fill', 'var(--bg-secondary)').attr('stroke', 'var(--border)').attr('stroke-width', 1)
-
-      cols.forEach((col, i) => {
-        if (i > 0) {
-          tableGroup.append('line').attr('x1', colPositions[i]).attr('x2', colPositions[i])
-            .attr('y1', dataTableY).attr('y2', tableHeight)
-            .attr('stroke', 'var(--border)').attr('stroke-width', 0.5)
-        }
-        const isLin = col.key.includes('_Lin') || col.key.includes('LinErr')
-        const isOde = col.key.includes('_ODE') || col.key.includes('ODEErr')
-        const textColor = i === 0 ? 'var(--fg-primary)' : (isLin ? 'var(--warning)' : isOde ? 'var(--success)' : 'var(--fg-secondary)')
-        tableGroup.append('text').attr('x', colPositions[i] + col.width / 2).attr('y', dataTableY + headerHeight / 2 + 4)
-          .attr('text-anchor', 'middle').attr('fill', textColor).style('font-size', '9px').style('font-weight', '700')
-          .text(col.label)
-      })
-
-      // Data rows
-      testT.forEach((t, rowIdx) => {
-        const rowY = dataTableY + headerHeight + rowIdx * rowHeight
-        const rowBg = rowIdx % 2 === 0 ? 'var(--bg-secondary)' : 'var(--bg-tertiary)'
-        tableGroup.append('rect').attr('x', 0).attr('y', rowY)
-          .attr('width', tableWidth).attr('height', rowHeight).attr('fill', rowBg)
-
-        const values = [t.toFixed(2)]
-        featureNames.forEach(f => {
-          const trueVal = linPred[`${f}True`]?.[rowIdx]
-          const linVal = linPred[`${f}Pred`]?.[rowIdx]
-          const odeVal = hasFinalizedModel ? odePred[`${f}Pred`]?.[rowIdx] : undefined
-          values.push(
-            formatMetric(trueVal),
-            formatMetric(linVal),
-            formatMetric(odeVal),
-            formatMetric(Number.isFinite(trueVal) && Number.isFinite(linVal) ? Math.abs(trueVal - linVal) : undefined),
-            formatMetric(Number.isFinite(trueVal) && Number.isFinite(odeVal) ? Math.abs(trueVal - odeVal) : undefined)
-          )
-        })
-
-        values.forEach((val, colIdx) => {
-          const col = cols[colIdx]
-          const isErr = col.key.includes('Err')
-          const isLin = col.key.includes('Lin')
-          const isOde = col.key.includes('ODE')
-          let textColor = colIdx === 0 ? 'var(--fg-primary)' : (isLin ? 'var(--warning)' : isOde ? 'var(--success)' : 'var(--fg-secondary)')
-          if (isErr) textColor = 'var(--fg-secondary)'
-          const fontWeight = isErr ? '600' : '400'
-          tableGroup.append('text').attr('x', colPositions[colIdx] + col.width / 2).attr('y', rowY + rowHeight / 2 + 3)
-            .attr('text-anchor', 'middle').attr('fill', textColor).style('font-size', '9px')
-            .style('font-weight', fontWeight).style('font-family', colIdx > 0 ? 'monospace' : 'inherit').text(val)
-        })
-
-        // Highlight better model
-        featureNames.forEach((f, fIdx) => {
-          const linErrIdx = 2 + fIdx * 5 + 2
-          const odeErrIdx = 2 + fIdx * 5 + 3
-          const linErr = parseFloat(values[linErrIdx])
-          const odeErr = parseFloat(values[odeErrIdx])
-          if (linErr < odeErr) {
-            tableGroup.append('rect').attr('x', colPositions[linErrIdx - 1]).attr('y', rowY + 1)
-              .attr('width', cols[linErrIdx - 1].width - 2).attr('height', rowHeight - 2)
-              .attr('fill', 'rgba(34, 197, 94, 0.1)').attr('rx', 2)
-          } else if (odeErr < linErr) {
-            tableGroup.append('rect').attr('x', colPositions[odeErrIdx - 1]).attr('y', rowY + 1)
-              .attr('width', cols[odeErrIdx - 1].width - 2).attr('height', rowHeight - 2)
-              .attr('fill', 'rgba(34, 197, 94, 0.1)').attr('rx', 2)
-          }
-        })
-      })
-
-      tableGroup.append('text').attr('x', tableWidth / 2).attr('y', -10)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '11px').style('font-weight', '600')
-        .text('Prediction Comparison: Linear Regression vs Governing Equation (Test Set)')
-
-      tableBottom = tableY + tableHeight
+    if (!hasFinalizedModel) {
+      chart.append('text')
+        .attr('x', plotWidth - 8).attr('y', 24)
+        .attr('text-anchor', 'end').attr('fill', 'var(--warning)')
+        .style('font-size', '10px')
+        .text('Finalize the SINDy equation in Model Selection to show its prediction.')
     }
 
-    // Threshold Sensitivity Chart
-    const chart3Y = tableBottom + 40
-    if (thresholds.length > 0 && paths.length > 0) {
-      const g3 = svg.append('g').attr('transform', `translate(0, ${chart3Y})`)
-
-      const xScale3 = d3.scaleLog().domain(d3.extent(thresholds)).range([0, width])
-      const yScale3 = d3.scaleLinear().domain([0, d3.max(nTerms) * 1.1 || 10]).nice().range([height2, 0])
-      const colorScale = d3.scaleOrdinal().domain(d3.range(paths[0]?.length || 1)).range(d3.schemeCategory10)
-
-      g3.append('g').call(d3.axisLeft(yScale3).tickSize(-width).tickFormat(''))
-        .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-      g3.append('g').attr('transform', `translate(0,${height2})`).call(d3.axisBottom(xScale3).tickSize(-height2).tickFormat(d3.format('.0e')).ticks(6))
-        .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-
-      g3.append('g').call(d3.axisLeft(yScale3).ticks(6))
-        .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-      g3.append('g').attr('transform', `translate(0,${height2})`).call(d3.axisBottom(xScale3).tickFormat(d3.format('.0e')).ticks(6))
-        .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
-
-      g3.append('text').attr('x', width/2).attr('y', height2 + 40)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('STLSQ Threshold (λ)')
-      g3.append('text').attr('transform', 'rotate(-90)').attr('x', -height2/2).attr('y', -50)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Number of Active Terms')
-
-      g3.append('text').attr('x', width/2).attr('y', -20)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '13px').style('font-weight', '700')
-        .text('Threshold Sensitivity: Controlling Sparsity vs Accuracy')
-
-      const sparsityLine = d3.line()
-        .x((d, i) => xScale3(thresholds[i])).y(d => yScale3(d)).curve(d3.curveMonotoneX)
-
-      g3.append('path').datum(nTerms).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 3).attr('d', sparsityLine)
-      g3.selectAll('.sparsity-point').data(nTerms).enter().append('circle')
-        .attr('cx', (d, i) => xScale3(thresholds[i])).attr('cy', d => yScale3(d))
-        .attr('r', 5).attr('fill', 'var(--accent-tertiary)').attr('stroke', 'var(--bg-primary)').attr('stroke-width', 2)
-
-      const currentThreshold = config?.threshold || 0.05
-      const currentN = nTerms[thresholds.findIndex(t => Math.abs(t - currentThreshold) < 1e-4)] || 0
-      g3.append('circle').attr('cx', xScale3(currentThreshold)).attr('cy', yScale3(currentN))
-        .attr('r', 8).attr('fill', 'none').attr('stroke', 'var(--success)').attr('stroke-width', 3).attr('stroke-dasharray', '6,3')
-      g3.append('text').attr('x', xScale3(currentThreshold) + 12).attr('y', yScale3(currentN) - 12)
-        .attr('fill', 'var(--success)').style('font-size', '10px').style('font-weight', '600')
-        .text(`Current λ = ${currentThreshold.toFixed(3)}`)
-
-      const libraryTerms = results?.model?.library_terms || vizData.library_terms || []
-      const nLibraryTerms = paths[0]?.[0]?.length || 0
-
-      if (nLibraryTerms > 0 && libraryTerms.length === nLibraryTerms) {
-        const termMaxCoeffs = []
-        for (let termIdx = 0; termIdx < nLibraryTerms; termIdx++) {
-          let maxCoeff = 0
-          for (const path of paths) {
-            for (const eqCoeffs of path) {
-              maxCoeff = Math.max(maxCoeff, Math.abs(eqCoeffs[termIdx] || 0))
-            }
-          }
-          termMaxCoeffs.push({ idx: termIdx, name: libraryTerms[termIdx], maxCoeff })
-        }
-
-        const topTerms = termMaxCoeffs.sort((a, b) => b.maxCoeff - a.maxCoeff).slice(0, 8)
-
-        topTerms.forEach((term, i) => {
-          const termIdx = term.idx
-          const coeffsAtThreshold = paths.map(p => {
-            let sum = 0
-            for (let eq = 0; eq < (p[0]?.length || 0); eq++) {
-              sum += Math.abs(p[eq]?.[termIdx] || 0)
-            }
-            return sum / Math.max(1, p[0]?.length || 1)
-          })
-
-          const pathLine = d3.line().x((d, i) => xScale3(thresholds[i])).y(d => yScale3(d)).curve(d3.curveMonotoneX)
-
-          g3.append('path').datum(coeffsAtThreshold).attr('fill', 'none').attr('stroke', colorScale(i)).attr('stroke-width', 2)
-            .attr('stroke-dasharray', i === 0 ? 'none' : '4,2').attr('opacity', 0.7).attr('d', pathLine)
-
-          const lastVal = coeffsAtThreshold[coeffsAtThreshold.length - 1]
-          if (lastVal > 0.01) {
-            g3.append('text').attr('x', width + 5).attr('y', yScale3(lastVal))
-              .attr('fill', colorScale(i)).style('font-size', '9px').style('font-weight', '500').text(term.name)
-          }
+    const zoom = d3.zoom()
+      .scaleExtent([1, 20])
+      .extent([[0, 0], [plotWidth, plotHeight]])
+      .on('zoom', event => {
+        const zoomedX = event.transform.rescaleX(x)
+        const zoomedY = event.transform.rescaleY(y)
+        xAxis.call(d3.axisBottom(zoomedX).ticks(8).tickFormat(d3.format('.3~g')))
+        yAxis.call(d3.axisLeft(zoomedY).ticks(6))
+        chart.selectAll('.tick text').attr('fill', 'var(--fg-secondary)')
+        paths.forEach((path, index) => {
+          const zoomedLine = d3.line()
+            .defined(point => Number.isFinite(point.value))
+            .x(point => zoomedX(point.time))
+            .y(point => zoomedY(point.value))
+            .curve(d3.curveMonotoneX)
+          path.attr('d', zoomedLine(points[index]))
         })
-      }
-
-      g3.append('text').attr('x', width/2).attr('y', height2 + 75)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '10px').style('line-height', '1.4')
-        .text('Lower threshold → more terms (less sparse, overfit risk) | Higher threshold → fewer terms (more sparse, underfit risk)')
-    }
-
-    function renderSimpleChart(svg, offsetX, chartWidth, chartHeight, times, yScale, title, rows, featureNames, timeColumn, colorMap, emptyMessage = null) {
-      const g = svg.append('g')
-        .attr('role', 'group')
-        .attr('aria-label', title)
-        .attr('transform', `translate(${offsetX}, 0)`)
-      const [minTime, maxTime] = d3.extent(times)
-      const xDomain = minTime === maxTime ? [minTime - 1, maxTime + 1] : [minTime, maxTime]
-      const xScale = d3.scaleLinear().domain(xDomain).range([0, chartWidth])
-
-      g.append('g').call(d3.axisLeft(yScale).tickSize(-chartWidth).tickFormat(''))
-        .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-      g.append('g').attr('transform', `translate(0,${chartHeight})`)
-        .call(d3.axisBottom(xScale).tickFormat(d3.format('.2f')).ticks(5))
-        .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
-      g.append('g').call(d3.axisLeft(yScale).ticks(5))
-        .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '9px')
-      g.append('g').attr('transform', `translate(0,${chartHeight})`)
-        .call(d3.axisBottom(xScale).tickFormat(d3.format('.2f')).ticks(5))
-        .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '9px')
-
-      g.append('text').attr('x', chartWidth / 2).attr('y', -10)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '12px').style('font-weight', '700').text(title)
-      g.append('text').attr('x', chartWidth / 2).attr('y', chartHeight + 42)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '10px').text(timeColumn)
-      g.append('text').attr('transform', 'rotate(-90)').attr('x', -chartHeight / 2).attr('y', -43)
-        .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '10px').text('Value')
-
-      if (emptyMessage) {
-        g.append('text').attr('x', chartWidth / 2).attr('y', chartHeight / 2)
-          .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '11px')
-          .text(emptyMessage)
-        return
-      }
-
-      featureNames.forEach((name, index) => {
-        const line = d3.line()
-          .defined(row => Number.isFinite(row[name]))
-          .x(row => xScale(row[timeColumn]))
-          .y(row => yScale(row[name]))
-          .curve(d3.curveMonotoneX)
-        g.append('path').datum(rows).attr('fill', 'none')
-          .attr('stroke', colorMap[name]).attr('stroke-width', 2.25)
-          .attr('d', line)
-
-        const legendY = 14 + index * 15
-        g.append('line').attr('x1', 8).attr('x2', 23).attr('y1', legendY).attr('y2', legendY)
-          .attr('stroke', colorMap[name]).attr('stroke-width', 2.25)
-        g.append('text').attr('x', 27).attr('y', legendY + 3)
-          .attr('fill', 'var(--fg-secondary)').style('font-size', '9px').text(name)
+        actualPoints
+          .attr('cx', point => zoomedX(point.time))
+          .attr('cy', point => zoomedY(point.value))
       })
-    }
+    svg.call(zoom)
   }
 
   const renderParetoFront = () => {
@@ -1053,39 +768,46 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
     const sparsityProfile = vizData.sparsityProfile || {}
     const thresholds = coefPaths.thresholds || sparsityProfile.thresholds || []
     const nTerms = sparsityProfile.nTerms || []
-    const paths = coefPaths.paths || []
+    const thresholdResults = results?.comparison?.thresholdResults || []
+    const thresholdMetrics = thresholds.map((threshold, index) => {
+      const score = thresholdResults.find(result =>
+        Math.abs(result.threshold - threshold) < 1e-12
+      )
+      return Number.isFinite(score?.rmse) && Number.isFinite(nTerms[index])
+        ? { threshold, rmse: score.rmse, nTerms: nTerms[index], index }
+        : null
+    }).filter(Boolean)
 
-    if (thresholds.length === 0 || nTerms.length === 0) {
+    if (!thresholdMetrics.length) {
       svg.append('text').attr('x', width/2).attr('y', height/2)
         .attr('text-anchor', 'middle').attr('fill', 'var(--fg-muted)').style('font-size', '12px')
-        .text('Pareto front data not available. Run analysis on server.')
+        .text('Validation scores are not available for these thresholds yet.')
       return
     }
 
-    // Compute approximate error for each threshold
-    const errors = []
-    for (let i = 0; i < thresholds.length; i++) {
-      const nActive = nTerms[i]
-      const baseError = 0.5
-      const overfitPenalty = Math.max(0, (nActive - 4) * 0.08)
-      const underfitPenalty = Math.max(0, (4 - nActive) * 0.15)
-      errors.push(baseError + overfitPenalty + underfitPenalty)
-    }
-
     // Find Pareto optimal points
-    const paretoPoints = []
-    for (let i = 0; i < thresholds.length; i++) {
-      const isDominated = thresholds.some((_, j) =>
-        j !== i && errors[j] <= errors[i] && nTerms[j] <= nTerms[i] && (errors[j] < errors[i] || nTerms[j] < nTerms[i])
+    const paretoPoints = thresholdMetrics.filter(candidate =>
+      !thresholdMetrics.some(other =>
+        other !== candidate &&
+        other.rmse <= candidate.rmse &&
+        other.nTerms <= candidate.nTerms &&
+        (other.rmse < candidate.rmse || other.nTerms < candidate.nTerms)
       )
-      if (!isDominated) {
-        paretoPoints.push({ threshold: thresholds[i], error: errors[i], nTerms: nTerms[i], index: i })
-      }
-    }
+    )
 
-    const xScale = d3.scaleLinear().domain(d3.extent(errors)).nice().range([0, width])
-    const yScale = d3.scaleLinear().domain([0, d3.max(nTerms) * 1.1 || 10]).nice().range([height, 0])
-    const colorScale = d3.scaleLog().domain(d3.extent(thresholds)).range(['var(--success)', 'var(--warning)'])
+    const [minRmse, maxRmse] = d3.extent(thresholdMetrics, point => point.rmse)
+    const rmsePadding = (maxRmse - minRmse) * 0.08 || Math.abs(maxRmse || 1) * 0.08
+    const xScale = d3.scaleLinear()
+      .domain([Math.max(0, minRmse - rmsePadding), maxRmse + rmsePadding])
+      .nice()
+      .range([0, width])
+    const yScale = d3.scaleLinear().domain([0, d3.max(thresholdMetrics, point => point.nTerms) * 1.1 || 10]).nice().range([height, 0])
+    const thresholdExtent = d3.extent(thresholdMetrics, point => point.threshold)
+    const colorScale = d3.scaleLog()
+      .domain(thresholdExtent[0] === thresholdExtent[1]
+        ? [thresholdExtent[0] / 1.01, thresholdExtent[1] * 1.01]
+        : thresholdExtent)
+      .range(['var(--success)', 'var(--warning)'])
 
     svg.append('g').call(d3.axisLeft(yScale).tickSize(-width).tickFormat(''))
       .selectAll('line').attr('stroke', 'var(--border)').attr('stroke-dasharray', '2,2')
@@ -1098,35 +820,39 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
       .selectAll('text').attr('fill', 'var(--fg-secondary)').style('font-size', '10px')
 
     svg.append('text').attr('x', width/2).attr('y', height + 40)
-      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Validation Error (RMSE)')
+      .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Validation RMSE (lower is better)')
     svg.append('text').attr('transform', 'rotate(-90)').attr('x', -height/2).attr('y', -45)
       .attr('text-anchor', 'middle').attr('fill', 'var(--fg-secondary)').style('font-size', '11px').text('Number of Active Terms (Sparsity)')
 
     svg.append('text').attr('x', width/2).attr('y', -15)
       .attr('text-anchor', 'middle').attr('fill', 'var(--fg-primary)').style('font-size', '12px').style('font-weight', '700')
-      .text('Pareto Front: Error vs Sparsity Tradeoff')
+      .text('Measured Validation RMSE vs Model Complexity')
 
-    svg.selectAll('.all-point').data(thresholds.map((t, i) => ({ threshold: t, error: errors[i], nTerms: nTerms[i] })))
+    svg.selectAll('.all-point').data(thresholdMetrics)
       .enter().append('circle').attr('class', 'all-point')
-      .attr('cx', d => xScale(d.error)).attr('cy', d => yScale(d.nTerms))
+      .attr('cx', d => xScale(d.rmse)).attr('cy', d => yScale(d.nTerms))
       .attr('r', 4).attr('fill', d => colorScale(d.threshold)).attr('opacity', 0.4).attr('stroke', 'none')
 
-    const paretoSorted = [...paretoPoints].sort((a, b) => a.error - b.error)
+    const paretoSorted = [...paretoPoints].sort((a, b) => a.rmse - b.rmse)
     if (paretoSorted.length > 1) {
-      const paretoLine = d3.line().x(d => xScale(d.error)).y(d => yScale(d.nTerms)).curve(d3.curveMonotoneX)
+      const paretoLine = d3.line().x(d => xScale(d.rmse)).y(d => yScale(d.nTerms)).curve(d3.curveMonotoneX)
       svg.append('path').datum(paretoSorted).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2)
         .attr('stroke-dasharray', '6,3').attr('d', paretoLine)
     }
 
     svg.selectAll('.pareto-point').data(paretoPoints).enter().append('circle').attr('class', 'pareto-point')
-      .attr('cx', d => xScale(d.error)).attr('cy', d => yScale(d.nTerms))
+      .attr('cx', d => xScale(d.rmse)).attr('cy', d => yScale(d.nTerms))
       .attr('r', 7).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2.5)
 
     const currentThreshold = config?.threshold || 0.05
-    const currentIdx = thresholds.findIndex(t => Math.abs(t - currentThreshold) < 1e-4)
-    if (currentIdx >= 0) {
-      const currentError = errors[currentIdx]
-      const currentNTerms = nTerms[currentIdx]
+    const currentPoint = thresholdMetrics.reduce((closest, point) =>
+      Math.abs(point.threshold - currentThreshold) < Math.abs(closest.threshold - currentThreshold)
+        ? point
+        : closest,
+    thresholdMetrics[0])
+    if (currentPoint) {
+      const currentError = currentPoint.rmse
+      const currentNTerms = currentPoint.nTerms
 
       svg.append('circle').attr('cx', xScale(currentError)).attr('cy', yScale(currentNTerms))
         .attr('r', 14).attr('fill', 'none').attr('stroke', 'var(--accent-tertiary)').attr('stroke-width', 2).attr('stroke-dasharray', '8,4').style('opacity', 0.6)
@@ -1135,7 +861,7 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
 
       const labelX = xScale(currentError) + 16
       const labelY = yScale(currentNTerms) + 4
-      const labelText = `λ = ${currentThreshold.toFixed(3)} (${currentNTerms} terms, err=${currentError.toFixed(3)})`
+      const labelText = `λ = ${currentPoint.threshold.toPrecision(3)} (${currentNTerms} terms, RMSE=${currentError.toPrecision(3)})`
       const labelWidth = labelText.length * 6 + 8
 
       svg.append('rect').attr('x', labelX - 4).attr('y', labelY - 14).attr('width', labelWidth).attr('height', 18).attr('rx', 4).attr('fill', 'var(--accent-tertiary)').attr('opacity', 0.9)
@@ -1147,17 +873,17 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
     const legend = svg.append('g').attr('transform', `translate(${width - 120}, 20)`)
     legend.append('text').attr('x', 0).attr('y', 0).attr('fill', 'var(--fg-secondary)').style('font-size', '10px').style('font-weight', '600').text('Threshold (λ)')
     const legendGradient = svg.append('defs').append('linearGradient').attr('id', 'threshold-gradient').attr('x1', '0%').attr('y1', '100%').attr('x2', '0%').attr('y2', '0%')
-    legendGradient.append('stop').attr('offset', '0%').attr('stop-color', 'var(--warning)')
-    legendGradient.append('stop').attr('offset', '100%').attr('stop-color', 'var(--success)')
+    legendGradient.append('stop').attr('offset', '0%').attr('stop-color', 'var(--success)')
+    legendGradient.append('stop').attr('offset', '100%').attr('stop-color', 'var(--warning)')
     legend.append('rect').attr('x', 0).attr('y', 15).attr('width', 15).attr('height', 80).attr('fill', 'url(#threshold-gradient)')
-    const legendScale = d3.scaleLog().domain(d3.extent(thresholds)).range([95, 15])
+    const legendScale = d3.scaleLog().domain(colorScale.domain()).range([95, 15])
     const legendAxis = d3.axisRight(legendScale).ticks(4).tickFormat(d3.format('.0e'))
     legend.append('g').attr('transform', 'translate(15, 15)').call(legendAxis).selectAll('text').attr('fill', 'var(--fg-muted)').style('font-size', '8px')
 
     const explanationLines = [
-      'Pareto optimal points (outlined) = best tradeoff between error & sparsity',
-      'Color encodes threshold λ: green = high λ (sparse) → yellow = low λ (dense)',
-      'Current λ highlighted with pulsing ring. Adjust slider above to change λ in real-time.'
+      'Pareto optimal points (outlined) use measured validation RMSE and active-term counts',
+      'Color encodes threshold λ: green = low λ (dense) → yellow = high λ (sparse)',
+      'The selected threshold is marked with a ring; adjust λ to refresh validation results.'
     ]
     explanationLines.forEach((line, i) => {
       svg.append('text').attr('x', width/2).attr('y', height + 65 + i * 14)
@@ -1198,18 +924,11 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
   if (!active) return null
 
   const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
-  const rawMetrics = results?.metrics || {}
   const summary = results?.summary || {}
 
-  // Map feature_0, feature_1 to named metrics
-  const metrics = {}
-  featureNames?.forEach((name, i) => {
-    metrics[name] = rawMetrics[`feature_${i}`] || {}
-  })
-
   return (
-    <div className="panel active" role="tabpanel" aria-label="Final Results">
-      <div className="card" style={{marginBottom: '1.5rem'}}>
+    <div className="panel active" role="tabpanel" aria-label="Final Results" style={{display: 'flex', flexDirection: 'column'}}>
+      <div className="card" style={{marginBottom: '1.5rem', order: viewMode === 'validation' ? 2 : 1}}>
         <div className="card-header">
           <div className="card-title">
             <Link2 className="w-5 h-5" />
@@ -1239,27 +958,10 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
           </div>
         </div>
 
-        {/* Metrics Grid for N features */}
-        <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem'}}>
-          {featureNames?.map((fname, i) => (
-            <div key={fname} style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: `1px solid ${colorMap[fname] || colors[i]}`}}>
-              <div style={{fontWeight: '600', color: colorMap[fname] || colors[i], marginBottom: '0.5rem'}}>
-                d{fname}/dt Metrics
-              </div>
-              <div style={{fontSize: '0.85rem', lineHeight: '2'}}>
-                <div>R²: <span style={{fontFamily: 'monospace', color: 'var(--success)'}}>{metrics[fname]?.R2?.toFixed(4) || 'N/A'}</span></div>
-                <div>RMSE: <span style={{fontFamily: 'monospace'}}>{metrics[fname]?.RMSE?.toFixed(4) || 'N/A'}</span></div>
-                <div>AIC: <span style={{fontFamily: 'monospace'}}>{metrics[fname]?.AIC?.toFixed(1) || 'N/A'}</span></div>
-                <div>BIC: <span style={{fontFamily: 'monospace'}}>{metrics[fname]?.BIC?.toFixed(1) || 'N/A'}</span></div>
-                <div>Active Terms: <span style={{fontFamily: 'monospace', color: colorMap[fname] || colors[i]}}>{(results?.model?.coefficients?.[i] || []).filter(coefficient => Math.abs(coefficient) > 1e-10).length}</span></div>
-              </div>
-            </div>
-          ))}
-        </div>
       </div>
 
       {/* Visualization Tabs */}
-      <div className="card" style={{marginBottom: '1.5rem'}}>
+      <div className="card" style={{marginBottom: '1.5rem', order: viewMode === 'validation' ? 1 : 2}}>
         <div className="card-header">
           <div className="card-title">
             <ExternalLink className="w-5 h-5" />
@@ -1284,88 +986,55 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
           </div>
         </div>
 
-        <div className="chart-container" style={{height: viewMode === 'validation' ? '850px' : '420px', position: 'relative'}}>
+        {viewMode === 'validation' && (
+          <div style={{display: 'flex', alignItems: 'center', gap: '0.75rem', margin: '0 0 0.75rem'}}>
+            <label htmlFor="validation-feature-select" style={{color: 'var(--fg-secondary)', fontSize: '0.85rem'}}>
+              Feature to compare
+            </label>
+            <select
+              id="validation-feature-select"
+              className="input"
+              value={activeValidationFeatureIndex}
+              onChange={event => setValidationFeatureIndex(Number(event.target.value))}
+              style={{width: 'auto', minWidth: '180px'}}
+            >
+              {featureNames.map((name, index) => (
+                <option key={name} value={index}>{name}</option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <div className="chart-container" style={{height: viewMode === 'validation' ? '400px' : '420px', position: 'relative'}}>
           <div ref={phaseRef} style={{width: '100%', height: '100%', display: viewMode === 'phase' ? 'block' : 'none'}} />
           <div ref={predictionRef} style={{width: '100%', height: '100%', display: (viewMode === 'timeseries' || viewMode === 'residuals') ? 'block' : 'none'}} />
           <div ref={variableLegendRef} style={{width: '100%', height: '100%', display: viewMode === 'legend' ? 'block' : 'none'}} />
           <div ref={predictionTrajectoryRef} style={{width: '100%', height: '100%', display: viewMode === 'validation' ? 'block' : 'none'}} />
         </div>
 
-        {/* Metrics Comparison Table - Only in Validation Mode */}
+        {/* Chart reading note - Only in Validation Mode */}
         {viewMode === 'validation' && (
-          <div className="card" style={{marginBottom: '1rem', padding: '1rem', background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)'}}>
-            <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem'}}>
-              <span style={{color: 'var(--accent-primary)'}}><BarChart2 className="w-4 h-4" /></span>
-              Model Comparison Metrics (Test Set)
+          <p style={{margin: '0.5rem 0 1rem', color: 'var(--fg-muted)', fontSize: '0.85rem'}}>
+            This overlays the selected feature's held-out actual values with the final SINDy prediction and the dataset's regression baseline. Scroll to zoom; drag to pan.
+          </p>
+        )}
+
+        {viewMode === 'validation' && (
+          <div className="card" style={{marginBottom: '1rem', padding: '1rem'}}>
+            <h4 style={{marginBottom: '0.75rem'}}>
+              Held-out test metrics: {validationFeatureName || 'Selected feature'}
             </h4>
-            <div style={{fontSize: '0.75rem', lineHeight: '1.8', fontFamily: 'monospace'}}>
-              <table style={{width: '100%', borderCollapse: 'collapse'}}>
-                <thead>
-                  <tr style={{borderBottom: '2px solid var(--border)'}}>
-                    <th style={{textAlign: 'left', padding: '0.5rem', color: 'var(--fg-muted)', fontWeight: '600'}}>Metric</th>
-                    <th style={{textAlign: 'center', padding: '0.5rem', color: 'var(--warning)', fontWeight: '600'}}>Linear Reg</th>
-                    <th style={{textAlign: 'center', padding: '0.5rem', color: 'var(--success)', fontWeight: '600'}}>Governing Eq.</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr style={{borderBottom: '1px solid var(--border)'}}>
-                    <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>Overall R²</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.overall?.R2?.toFixed(4) || 'N/A'}</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.overall?.R2?.toFixed(4) || 'N/A'}</td>
-                  </tr>
-                  <tr style={{borderBottom: '1px solid var(--border)'}}>
-                    <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>Overall RMSE</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.overall?.RMSE?.toFixed(2) || 'N/A'}</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.overall?.RMSE?.toFixed(2) || 'N/A'}</td>
-                  </tr>
-                  <tr style={{borderBottom: '1px solid var(--border)'}}>
-                    <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>95% Residual Coverage</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.overall?.confidence95Coverage != null ? `${(linearRegMetrics.overall.confidence95Coverage * 100).toFixed(1)}%` : 'N/A'}</td>
-                    <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.overall?.confidence95Coverage != null ? `${(odeMetrics.overall.confidence95Coverage * 100).toFixed(1)}%` : 'N/A'}</td>
-                  </tr>
-                  {featureNames?.map((f, idx) => (
-                    <React.Fragment key={f}>
-                      <tr style={{borderBottom: '1px solid var(--border)'}}>
-                        <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>{f} R²</td>
-                        <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.features?.[f]?.R2?.toFixed(4) || 'N/A'}</td>
-                        <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.features?.[f]?.R2?.toFixed(4) || 'N/A'}</td>
-                      </tr>
-                      <tr style={{borderBottom: '1px solid var(--border)'}}>
-                        <td style={{padding: '0.5rem', color: 'var(--fg-secondary)'}}>{f} RMSE</td>
-                        <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--warning)'}}>{linearRegMetrics.features?.[f]?.RMSE?.toFixed(2) || 'N/A'}</td>
-                        <td style={{padding: '0.5rem', textAlign: 'center', color: 'var(--success)'}}>{odeMetrics.features?.[f]?.RMSE?.toFixed(2) || 'N/A'}</td>
-                      </tr>
-                    </React.Fragment>
-                  ))}
-                </tbody>
-              </table>
+            <div style={{display: 'grid', gridTemplateColumns: 'minmax(160px, 1.4fr) repeat(3, minmax(90px, 1fr))', gap: '0.5rem', alignItems: 'center', fontSize: '0.85rem'}}>
+              <strong>Model</strong><strong>RMSE ↓</strong><strong>MAE ↓</strong><strong>R² ↑</strong>
+              <span>Selected SINDy</span>
+              <span>{formatMetricValue(hasFinalizedModel ? sindyTestMetrics.RMSE : NaN)}</span>
+              <span>{formatMetricValue(hasFinalizedModel ? sindyTestMetrics.MAE : NaN)}</span>
+              <span>{formatMetricValue(hasFinalizedModel ? sindyTestMetrics.R2 : NaN)}</span>
+              <span>{results?.baseline?.method || 'Traditional regression'}</span>
+              <span>{formatMetricValue(baselineTestMetrics.RMSE)}</span>
+              <span>{formatMetricValue(baselineTestMetrics.MAE)}</span>
+              <span>{formatMetricValue(baselineTestMetrics.R2)}</span>
             </div>
-            {results?.comparison?.split && (
-              <div style={{marginTop: '0.75rem', fontSize: '0.75rem', color: 'var(--fg-muted)'}}>
-                Chronological split: Train {results.comparison.split.train} rows · Validation {results.comparison.split.validation} rows · Test {results.comparison.split.test} rows
-                · Selected validation threshold λ={results.comparison.selectedThreshold?.toExponential(3)}
-              </div>
-            )}
-            {hasFinalizedModel ? (() => {
-              const odeBetter = (odeMetrics.overall?.RMSE || 0) < (linearRegMetrics.overall?.RMSE || 0)
-              const errLin = linearRegMetrics.overall?.RMSE || 0
-              const errOde = odeMetrics.overall?.RMSE || 0
-              const reduction = errLin > 0 ? ((errLin - errOde) / errLin * 100).toFixed(1) : 0
-              return (
-                <div style={{marginTop: '1rem', padding: '0.75rem', borderRadius: '4px', background: odeBetter ? 'rgba(34, 197, 94, 0.15)' : 'rgba(245, 158, 11, 0.15)', border: `1px solid ${odeBetter ? 'var(--success)' : 'var(--warning)'}`, display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap'}}>
-                  <span style={{fontSize: '0.75rem', fontWeight: '600', color: odeBetter ? 'var(--success)' : 'var(--warning)'}}>
-                    {odeBetter ? '✓' : '⚠'} Governing Equation {odeBetter ? 'reduces' : 'increases'} error by {Math.abs(reduction)}%
-                  </span>
-                  <span style={{fontSize: '0.7rem', color: 'var(--fg-muted)', fontStyle: 'italic'}}>
-                    (RMSE: Linear={errLin.toFixed(2)} vs ODE={errOde.toFixed(2)})
-                  </span>
-                </div>
-              )
-            })() : (
-              <p style={{marginTop: '1rem', color: 'var(--fg-muted)', fontSize: '0.8rem'}}>
-                Finalize a governing equation in Model Selection to calculate its comparison metrics.
-              </p>
-            )}
           </div>
         )}
 
@@ -1377,13 +1046,13 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
                 <BarChart2 className="w-5 h-5" style={{color: '#0a0e17'}} />
               </div>
               <div style={{flex: 1}}>
-                <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.5rem', fontSize: '1rem'}}>Validation: Actual vs Regression vs Finalized Equation</h4>
+                <h4 style={{color: 'var(--fg-primary)', marginBottom: '0.5rem', fontSize: '1rem'}}>Actual values: Selected SINDy vs {results?.baseline?.method || 'Traditional model'}</h4>
                 <p style={{fontSize: '0.85rem', color: 'var(--fg-secondary)', lineHeight: '1.6', marginBottom: '0.75rem'}}>
-                  The three aligned panels show held-out actual values, regression predictions, and predictions from the governing equation finalized in Model Selection.
+                  Select a feature to compare its held-out actual values against both the finalized governing equation and the traditional regression selected for this dataset.
                 </p>
                 <div style={{display: 'flex', gap: '1rem', flexWrap: 'wrap', fontSize: '0.8rem'}}>
                   <span style={{padding: '0.25rem 0.75rem', background: 'rgba(245, 158, 11, 0.1)', borderRadius: '9999px', border: '1px solid var(--warning)', color: 'var(--warning)'}}>
-                    Regression: Data-driven baseline
+                    Traditional baseline: {results?.baseline?.method || 'Data-driven model'}
                   </span>
                   <span style={{padding: '0.25rem 0.75rem', background: 'rgba(34, 197, 94, 0.1)', borderRadius: '9999px', border: '1px solid var(--success)', color: 'var(--success)'}}>
                     Governing equation: STLSQ model
@@ -1470,7 +1139,7 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
               <div style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
                 <h4 style={{color: 'var(--fg-primary)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
                   <span style={{color: 'var(--accent-primary)'}}><BarChart2 className="w-4 h-4" /></span>
-                  Pareto Front: Error vs Sparsity Tradeoff
+                  Measured Validation RMSE vs Model Complexity
                 </h4>
                 <div ref={paretoFrontRef} style={{width: '100%', height: '340px'}} />
               </div>
@@ -1481,7 +1150,7 @@ function ResultsPanel({ data, results, config, active, loading, featureNames, ti
       </div>
 
       {/* Reproducibility */}
-      <div className="card" style={{marginBottom: '1.5rem'}}>
+      <div className="card" style={{marginBottom: '1.5rem', order: 3}}>
         <div className="card-header">
           <div className="card-title">
             <RefreshCw className="w-5 h-5" />
@@ -1553,7 +1222,7 @@ for eq in model.equations(feature_names):
       </div>
 
       {/* Summary */}
-      <div className="card">
+      <div className="card" style={{order: 4}}>
         <div className="card-header">
           <div className="card-title">
             <span style={{color: '#10b981'}}><Check className="w-5 h-5" /></span>
@@ -1570,7 +1239,7 @@ for eq in model.equations(feature_names):
                 <li>Governing ODEs for {featureNames?.length || 'N'} variables: {featureNames?.join(', ') || 'N/A'}</li>
                 <li>{results?.model?.active_terms?.reduce((a,b)=>a+b,0) || 0} active terms total</li>
                 <li>Interpretable coefficients with physical meaning</li>
-                <li>High predictive accuracy (R² {'>'} 0.8)</li>
+                <li>Actual values shown alongside both model predictions</li>
               </ul>
             </div>
             <div>

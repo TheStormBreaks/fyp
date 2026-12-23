@@ -408,6 +408,11 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
           <div className="chart-container overview-chart">
             <div ref={chartRef} style={{width: '100%', height: '100%'}} />
           </div>
+          {dataMetadata?.timeColumnGenerated && (
+            <p role="status" className="overview-card-footnote">
+              No numeric time column was found; using CSV row order as the time axis.
+            </p>
+          )}
         </section>
 
         <div className="overview-summary-grid">
@@ -508,9 +513,21 @@ function DataPanel({ data, results, active, loading, featureNames, timeColumn, d
               {dataMetadata?.duplicateTimeRowsRemoved > 0 && (
                 <p><strong>Duplicate time rows ignored:</strong> {dataMetadata.duplicateTimeRowsRemoved}</p>
               )}
+              {dataMetadata?.nonNumericRowsRemoved > 0 && (
+                <p><strong>Rows with missing/nonnumeric measurements ignored:</strong> {dataMetadata.nonNumericRowsRemoved}</p>
+              )}
               <p><strong>Features:</strong> {featureNames.length} ({featureNames.join(', ')})</p>
               <p><strong>Time Column:</strong> {timeColumn}</p>
               <p><strong>Time Range:</strong> {data?.length ? `${data[0][timeColumn].toFixed(2)} — ${data[data.length - 1][timeColumn].toFixed(2)}` : 'N/A'}</p>
+              {dataMetadata?.timeColumnGenerated && (
+                <p role="status"><strong>Time note:</strong> No numeric time column was found; row order is used instead.</p>
+              )}
+              {dataMetadata?.rowsTransposed && (
+                <p role="status"><strong>Layout note:</strong> Named feature rows were transposed into time-series columns for analysis.</p>
+              )}
+              {results?.model?.libraryStrategy && (
+                <p><strong>Model library:</strong> {results.model.libraryStrategy}</p>
+              )}
             </div>
           )}
         </div>

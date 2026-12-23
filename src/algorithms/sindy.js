@@ -242,21 +242,19 @@ export class SINDy {
    * @param {number[]} y - Target derivatives
    * @returns {number[]} Sparse coefficients
    */
-  stlsq(Theta, y) {
+  initialRidgeCoefficients(Theta, y) {
     const nLib = Theta[0].length;
-    let xi = Array(nLib).fill(0);
-
-    // Initial ridge regression
     const ThetaT = SINDy.transpose(Theta);
     const TT = SINDy.multiply(ThetaT, Theta);
     for (let i = 0; i < nLib; i++) TT[i][i] += this.alpha;
     const Ty = SINDy.multiply(ThetaT, y.map(v => [v]));
+    return SINDy.solve(TT, Ty).map(v => v[0]);
+  }
 
-    xi = SINDy.solve(TT, Ty).map(v => v[0]);
-
-    // Thresholding iterations
+  refitThresholded(Theta, y, initialCoefficients, threshold) {
+    let xi = [...initialCoefficients];
     for (let iter = 0; iter < this.maxIter; iter++) {
-      const small = xi.map(v => Math.abs(v) < this.threshold);
+      const small = xi.map(v => Math.abs(v) < threshold);
       const newXi = xi.map((v, i) => small[i] ? 0 : v);
 
       const big = newXi.map((v, i) => v !== 0);
@@ -280,6 +278,11 @@ export class SINDy {
     return xi;
   }
 
+  stlsq(Theta, y) {
+    const initialCoefficients = this.initialRidgeCoefficients(Theta, y);
+    return this.refitThresholded(Theta, y, initialCoefficients, this.threshold);
+  }
+
   /**
    * Compute STLSQ regularization path for visualization
    * @param {number[][]} Theta - Library matrix
@@ -288,13 +291,10 @@ export class SINDy {
    * @returns {number[][]} Coefficient paths
    */
   stlsqPath(Theta, y, thresholds) {
-    return thresholds.map(thresh => {
-      const oldThreshold = this.threshold;
-      this.threshold = thresh;
-      const result = this.stlsq(Theta, y);
-      this.threshold = oldThreshold;
-      return result;
-    });
+    const initialCoefficients = this.initialRidgeCoefficients(Theta, y);
+    return thresholds.map(threshold =>
+      this.refitThresholded(Theta, y, initialCoefficients, threshold)
+    );
   }
 
   /**
@@ -569,20 +569,31 @@ function solveRidgeRegression(inputRows, targets, alpha) {
   );
 }
 
-function fitLinearDynamics(X, alpha) {
-  if (X.length < 2) return null;
-  const inputRows = X.slice(0, -1).map(row => [1, ...row]);
-  const targets = X.slice(1);
-  const weights = solveRidgeRegression(inputRows, targets, alpha);
-  return weights;
+function dynamicsFeatures(state, degree) {
+  const features = [1, ...state];
+  if (degree >= 2) {
+    for (let i = 0; i < state.length; i++) {
+      for (let j = i; j < state.length; j++) {
+        features.push(state[i] * state[j]);
+      }
+    }
+  }
+  return features;
 }
 
-function predictLinearDynamics(weights, x0, nSteps) {
+function fitAutoregressiveDynamics(X, alpha, degree) {
+  if (X.length < 2) return null;
+  const inputRows = X.slice(0, -1).map(row => dynamicsFeatures(row, degree));
+  const targets = X.slice(1);
+  return solveRidgeRegression(inputRows, targets, alpha);
+}
+
+function predictAutoregressiveDynamics(weights, x0, nSteps, degree) {
   if (!weights) return [];
   const nFeatures = weights[0].length;
   const predictions = [x0];
   for (let i = 1; i < nSteps; i++) {
-    const input = [1, ...predictions[i - 1]];
+    const input = dynamicsFeatures(predictions[i - 1], degree);
     predictions.push(Array(nFeatures).fill().map((_, outputIndex) =>
       input.reduce((sum, value, inputIndex) => sum + value * weights[inputIndex][outputIndex], 0)
     ));
@@ -672,11 +683,33 @@ export const DEFAULT_CONFIG = {
   normalizeData: true
 };
 
+const MIN_THRESHOLD_EXPONENT = -3;
+const THRESHOLD_EXPONENT_RANGE = 2.85;
+const MAX_LIBRARY_TERMS = 128;
+
+function getLibraryTermCount(featureCount, config) {
+  let termCount = 1;
+  let polynomialTerms = 1;
+  for (let order = 1; order <= config.polyOrder; order++) {
+    polynomialTerms *= (featureCount + order - 1) / order;
+    termCount += polynomialTerms;
+  }
+  if (config.includeTrig) termCount += featureCount * 2;
+  if (config.includeInteraction && featureCount >= 2) {
+    termCount += featureCount * (featureCount - 1) * 2;
+  }
+  return termCount;
+}
+
 /**
  * Run complete SINDy analysis pipeline
  */
 export async function runSINDyAnalysis(data, featureNames, config = {}, timeColumn = 't', onProgress = () => {}) {
-  const cfg = { ...DEFAULT_CONFIG, ...config };
+  const requestedConfig = { ...DEFAULT_CONFIG, ...config };
+  const useCompactLibrary = getLibraryTermCount(featureNames.length, requestedConfig) > MAX_LIBRARY_TERMS;
+  const cfg = useCompactLibrary
+    ? { ...requestedConfig, polyOrder: 1, includeInteraction: false }
+    : requestedConfig;
 
   if (!data.every(row => Number.isFinite(row[timeColumn]))) {
     throw new Error(`Time column "${timeColumn}" must contain numeric values`);
@@ -714,6 +747,10 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
   await new Promise(resolve => setTimeout(resolve, 0));
   onProgress('Preprocessing and normalizing training data');
   await new Promise(resolve => setTimeout(resolve, 0));
+  if (useCompactLibrary) {
+    onProgress('Large feature library detected; using a compact linear/trigonometric library for faster analysis');
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
 
   const identityNormalization = X => ({
     XNorm: X,
@@ -728,8 +765,9 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
     )
     : XValidation;
 
-  const thresholds = Array.from({ length: 20 }, (_, i) =>
-    Math.pow(10, -3 + i * 0.15)
+  const thresholdCandidateCount = featureNames.length > 8 ? 3 : 5;
+  const thresholds = Array.from({ length: thresholdCandidateCount }, (_, i) =>
+    Math.pow(10, MIN_THRESHOLD_EXPONENT + (i * THRESHOLD_EXPONENT_RANGE) / (thresholdCandidateCount - 1))
   );
 
   onProgress('Evaluating STLSQ threshold candidates on validation data');
@@ -783,8 +821,47 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
     row.map((value, j) => value * finalNormalization.stds[j] + finalNormalization.means[j])
   );
 
-  const baselineWeights = fitLinearDynamics(trainAndValidationX, cfg.alpha);
-  const baselinePred = predictLinearDynamics(baselineWeights, XTest[0], XTest.length);
+  const baselineCandidates = [
+    { method: 'Linear autoregression (Ridge)', degree: 1 }
+  ];
+  const quadraticTermCount = 1 + featureNames.length + featureNames.length * (featureNames.length + 1) / 2;
+  if (featureNames.length <= 6 && nTrain > quadraticTermCount) {
+    baselineCandidates.push({ method: 'Quadratic autoregression (Ridge)', degree: 2 });
+  }
+
+  const validationBaselineCandidates = baselineCandidates.map(candidate => {
+    const weights = fitAutoregressiveDynamics(XTrainNorm, cfg.alpha, candidate.degree);
+    const predictionsNorm = predictAutoregressiveDynamics(weights, XValidationNorm[0], XValidationNorm.length, candidate.degree);
+    const predictions = predictionsNorm.map(row =>
+      row.map((value, j) => value * trainNormalization.stds[j] + trainNormalization.means[j])
+    );
+    const metrics = computePredictionMetrics(XValidation, predictions);
+    return {
+      ...candidate,
+      weights,
+      validationRMSE: metrics.overall.RMSE,
+      validationR2: metrics.overall.R2
+    };
+  });
+  const selectableBaselines = validationBaselineCandidates.filter(candidate =>
+    Number.isFinite(candidate.validationRMSE)
+  );
+  if (!selectableBaselines.length) {
+    throw new Error('Unable to evaluate a traditional baseline model on the validation set');
+  }
+  const selectedBaseline = selectableBaselines.reduce((best, candidate) =>
+    candidate.validationRMSE < best.validationRMSE ? candidate : best
+  );
+  const finalBaselineWeights = fitAutoregressiveDynamics(trainAndValidationNorm, cfg.alpha, selectedBaseline.degree);
+  const baselinePredNorm = predictAutoregressiveDynamics(
+    finalBaselineWeights,
+    XTestNorm[0],
+    XTestNorm.length,
+    selectedBaseline.degree
+  );
+  const baselinePred = baselinePredNorm.map(row =>
+    row.map((value, j) => value * finalNormalization.stds[j] + finalNormalization.means[j])
+  );
 
   onProgress('Comparing test predictions and calculating accuracy');
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -804,19 +881,19 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
     return trainModel.stlsqPath(Theta, y, thresholds);
   });
 
-  const XFullNorm = cfg.normalizeData
-    ? normalizeData(X).XNorm
-    : X;
-  const fullModel = new SINDy({ ...cfg, threshold: selectedThreshold });
-  fullModel.fit(XFullNorm, t);
+  const XFullNorm = X.map(row =>
+    row.map((value, j) => (value - finalNormalization.means[j]) / finalNormalization.stds[j])
+  );
+  const dXdtTrue = finalModel.computeDerivatives(XFullNorm, t, cfg.derivativeMethod);
+  const dXdtPred = finalModel.predict(XFullNorm);
 
   return {
     data: {
       t,
       X,
       featureNames,
-      dXdtTrue: fullModel.computeDerivatives(XFullNorm, t, cfg.derivativeMethod),
-      dXdtPred: fullModel.predict(XFullNorm),
+      dXdtTrue,
+      dXdtPred,
       t_train: tTrain,
       X_train: XTrain,
       t_validation: tValidation,
@@ -834,7 +911,10 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
       libraryNames: finalModel.libraryNames,
       threshold: selectedThreshold,
       polyOrder: cfg.polyOrder,
-      derivativeMethod: cfg.derivativeMethod
+      derivativeMethod: cfg.derivativeMethod,
+      libraryStrategy: useCompactLibrary
+        ? `Compact library (${cfg.polyOrder === 1 ? 'linear' : `${cfg.polyOrder}-order polynomial`} + ${cfg.includeTrig ? 'trigonometric' : 'no trigonometric'} terms; interactions omitted)`
+        : 'Configured feature library'
     },
     metrics,
     prediction: {
@@ -842,7 +922,14 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
       X_pred: governingPred
     },
     baseline: {
-      method: 'Chronological Linear Dynamics Ridge Regression',
+      method: selectedBaseline.method,
+      validationRMSE: selectedBaseline.validationRMSE,
+      validationR2: selectedBaseline.validationR2,
+      validationScores: validationBaselineCandidates.map(({ method, validationRMSE, validationR2 }) => ({
+        method,
+        RMSE: validationRMSE,
+        R2: validationR2
+      })),
       t_pred: tTest,
       X_pred: baselinePred
     },

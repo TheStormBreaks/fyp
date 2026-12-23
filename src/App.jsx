@@ -242,7 +242,7 @@ function App() {
     'Review the candidate terms generated from the dataset features.',
     'See how sequential thresholding builds sparse governing equations.',
     'Compare model-selection criteria and the selected sparse model.',
-    'Compare predictions with held-out observations and review validation metrics.'
+    'Compare SINDy and traditional regression predictions with the actual dataset values.'
   ][currentStep] || 'Learn how the SINDy analysis pipeline turns data into a governing equation.'
 
   return (

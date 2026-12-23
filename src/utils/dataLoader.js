@@ -16,32 +16,103 @@ export async function loadLynxHareData() {
 }
 
 export function parseCSV(text) {
-  const lines = text.trim().split(/\r?\n/).filter(line => line.trim());
-  if (lines.length < 2) {
+  const delimiter = detectCSVDelimiter(text);
+  const rows = parseCSVRows(text, delimiter);
+  if (rows.length < 2) {
     throw new Error('CSV must contain a header and at least one data row');
   }
 
-  const headers = lines[0].split(',').map(header => header.trim().replace(/^"|"$/g, ''));
+  const headers = rows[0].map((header, index) =>
+    (index === 0 ? header.replace(/^\uFEFF/, '') : header).trim()
+  );
+  if (headers.some(header => !header)) {
+    throw new Error('CSV headers must not be empty');
+  }
   const data = [];
 
-  for (let i = 1; i < lines.length; i++) {
-    const values = lines[i].split(',').map(value => value.trim().replace(/^"|"$/g, ''));
+  for (let i = 1; i < rows.length; i++) {
+    const values = rows[i].map(value => value.trim());
     if (values.length !== headers.length) {
       throw new Error(`Row ${i + 1}: expected ${headers.length} columns, got ${values.length}`);
     }
 
     const row = {};
     headers.forEach((header, index) => {
-      const value = Number(values[index]);
-      if (!Number.isFinite(value)) {
-        throw new Error(`Row ${i + 1}: "${header}" must be numeric`);
-      }
-      row[header] = value;
+      const value = values[index];
+      const isGroupedNumber = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?([eE][+-]?\d+)?$/.test(value);
+      const numericValue = value === ''
+        ? NaN
+        : Number(isGroupedNumber ? value.replace(/,/g, '') : value);
+      row[header] = Number.isFinite(numericValue)
+        ? Number(numericValue.toPrecision(5))
+        : value;
     });
     data.push(row);
   }
 
   return data;
+}
+
+function detectCSVDelimiter(text) {
+  const firstLine = text.split(/\r?\n/).find(line => line.trim()) || '';
+  const counts = { ',': 0, '\t': 0, ';': 0 };
+  let inQuotes = false;
+
+  for (let i = 0; i < firstLine.length; i++) {
+    const char = firstLine[i];
+    if (char === '"' && firstLine[i + 1] === '"' && inQuotes) {
+      i++;
+    } else if (char === '"') {
+      inQuotes = !inQuotes;
+    } else if (!inQuotes && Object.prototype.hasOwnProperty.call(counts, char)) {
+      counts[char]++;
+    }
+  }
+
+  return Object.entries(counts).reduce((best, entry) =>
+    entry[1] > best[1] ? entry : best
+  , [',', -1])[0];
+}
+
+function parseCSVRows(text, delimiter) {
+  const rows = [];
+  let row = [];
+  let value = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (inQuotes) {
+      if (char === '"' && text[i + 1] === '"') {
+        value += '"';
+        i++;
+      } else if (char === '"') {
+        inQuotes = false;
+      } else {
+        value += char;
+      }
+    } else if (char === '"' && value === '') {
+      inQuotes = true;
+    } else if (char === delimiter) {
+      row.push(value);
+      value = '';
+    } else if (char === '\n' || char === '\r') {
+      row.push(value);
+      if (row.some(cell => cell.trim() !== '')) rows.push(row);
+      row = [];
+      value = '';
+      if (char === '\r' && text[i + 1] === '\n') i++;
+    } else {
+      value += char;
+    }
+  }
+
+  if (inQuotes) {
+    throw new Error('CSV contains an unterminated quoted field');
+  }
+  row.push(value);
+  if (row.some(cell => cell.trim() !== '')) rows.push(row);
+  return rows;
 }
 
 export function parseAndValidateCSV(csvText) {
@@ -85,16 +156,28 @@ export function detectTimeColumn(data) {
   if (!data.length) return null;
   const keys = Object.keys(data[0]);
   const timeCandidates = ['t', 'time', 'Year', 'year', 'Time', 'timestamp', 'Timestamp'];
+  const numericCount = key =>
+    data.filter(row => typeof row[key] === 'number' && Number.isFinite(row[key])).length;
+  const isUsableNumericColumn = key =>
+    numericCount(key) >= Math.max(3, Math.ceil(data.length * 0.5));
 
   for (const candidate of timeCandidates) {
-    if (keys.includes(candidate)) return candidate;
+    if (keys.includes(candidate)) {
+      return isUsableNumericColumn(candidate) ? candidate : null;
+    }
   }
   for (const key of keys) {
-    if (timeCandidates.some(candidate => candidate.toLowerCase() === key.toLowerCase())) return key;
+    if (timeCandidates.some(candidate => candidate.toLowerCase() === key.toLowerCase())) {
+      return isUsableNumericColumn(key) ? key : null;
+    }
   }
 
+  const numericColumns = keys.filter(isUsableNumericColumn);
+  if (numericColumns.length < 2) return null;
+
   for (const key of keys) {
-    const values = data.map(row => row[key]);
+    if (!isUsableNumericColumn(key)) continue;
+    const values = data.map(row => row[key]).filter(Number.isFinite);
     let increasing = true;
     for (let i = 1; i < values.length; i++) {
       if (values[i] <= values[i - 1]) {
@@ -105,15 +188,16 @@ export function detectTimeColumn(data) {
     if (increasing) return key;
   }
 
-  return keys[0];
+  return null;
 }
 
 export function detectFeatureColumns(data, timeColumn) {
   if (!data.length) return [];
   const keys = Object.keys(data[0]);
+  const minimumNumericValues = Math.max(3, Math.ceil(data.length * 0.5));
   return keys.filter(key =>
     key !== timeColumn &&
-    data.every(row => typeof row[key] === 'number' && Number.isFinite(row[key]))
+    data.filter(row => typeof row[key] === 'number' && Number.isFinite(row[key])).length >= minimumNumericValues
   );
 }
 
