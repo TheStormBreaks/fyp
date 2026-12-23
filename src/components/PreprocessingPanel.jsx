@@ -109,10 +109,10 @@ function PreprocessingPanel({ data, results, active, loading, featureNames, time
 
   // Initialize selected feature
   useEffect(() => {
-    if (featureNames.length > 0 && !selectedFeature) {
+    if (featureNames.length > 0 && !featureNames.includes(selectedFeature)) {
       setSelectedFeature(featureNames[0])
     }
-  }, [featureNames])
+  }, [featureNames, selectedFeature])
 
   // Render chart when active
   useEffect(() => {
