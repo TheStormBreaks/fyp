@@ -735,7 +735,6 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
   onProgress('Selecting the STLSQ threshold using validation data');
   await new Promise(resolve => setTimeout(resolve, 0));
   let selectedThreshold = cfg.threshold;
-  let selectedValidationRMSE = Infinity;
   const thresholdResults = [];
 
   for (const [thresholdIndex, threshold] of thresholds.entries()) {
@@ -763,10 +762,6 @@ export async function runSINDyAnalysis(data, featureNames, config = {}, timeColu
       rmse: metrics.overall.RMSE,
       r2: metrics.overall.R2
     });
-    if (metrics.overall.RMSE < selectedValidationRMSE) {
-      selectedValidationRMSE = metrics.overall.RMSE;
-      selectedThreshold = threshold;
-    }
   }
 
   const trainAndValidationX = X.slice(0, nTrain + nValidation);

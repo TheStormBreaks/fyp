@@ -1,8 +1,10 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react'
 import { Brain, BarChart2, Trophy, Filter, ChevronRight, Award, Target, Search } from 'lucide-react'
 import * as d3 from 'd3'
+import MathExpression from './MathExpression'
+import { equationToLatex } from '../utils/equationFormat'
 
-function ModelSelectionPanel({ data, results, config, active, loading, featureNames, timeColumn }) {
+function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFinalizeEquation, active, loading, featureNames, timeColumn }) {
   const paretoRef = useRef(null)
   const cvRef = useRef(null)
   const [selectedMetric, setSelectedMetric] = useState('AIC')
@@ -12,6 +14,9 @@ function ModelSelectionPanel({ data, results, config, active, loading, featureNa
   const equations = results?.model?.equationsRaw || results?.model?.equations_raw || []
   const rawMetrics = results?.metrics || {}
   const summary = results?.summary || {}
+  const isFinalized = finalizedThreshold != null &&
+    Math.abs(finalizedThreshold - config.threshold) < 1e-12 &&
+    Math.abs((results?.model?.threshold ?? Infinity) - finalizedThreshold) < 1e-12
 
   // Map feature metrics
   const metrics = useMemo(() => {
@@ -369,11 +374,29 @@ function ModelSelectionPanel({ data, results, config, active, loading, featureNa
               <strong>λ = {config.threshold}</strong> threshold →
               {currentActive} active terms (per equation)
             </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={onFinalizeEquation}
+              disabled={loading || !results}
+              style={{marginTop: '0.75rem'}}
+            >
+              {isFinalized ? 'Governing equation finalized' : 'Finalize governing equation'}
+            </button>
+            <p role="status" style={{fontSize: '0.75rem', color: isFinalized ? 'var(--success)' : 'var(--fg-muted)', margin: '0.5rem 0'}}>
+              {isFinalized
+                ? `This equation (λ = ${finalizedThreshold}) is ready for validation.`
+                : 'Adjust λ in STLSQ, then finalize this equation before validation.'}
+            </p>
             <div style={{marginTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.25rem'}}>
               {featureNames.map((f, i) => (
-                <div key={f} className="equation-block" style={{fontSize: '0.85rem'}}>
-                  {equations[i] || `d${f}/dt = ...`}
-                </div>
+                equations[i] && (
+                  <MathExpression
+                    key={f}
+                    displayMode
+                    latex={equationToLatex(equations[i], featureNames)}
+                  />
+                )
               ))}
             </div>
           </div>

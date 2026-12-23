@@ -24,6 +24,7 @@ const steps = [
 function App() {
   const [currentStep, setCurrentStep] = useState(0)
   const [analysisResults, setAnalysisResults] = useState(null)
+  const [finalizedThreshold, setFinalizedThreshold] = useState(null)
   const [config, setConfig] = useState({
     threshold: 0.05,
     polyOrder: 3,
@@ -128,6 +129,7 @@ function App() {
   }, [config])
 
   const handleConfigChange = (key, value) => {
+    if (config[key] !== value) setFinalizedThreshold(null)
     setConfig(prev => ({ ...prev, [key]: value }))
   }
 
@@ -157,6 +159,7 @@ function App() {
   const handleBuiltinSelect = async (datasetId) => {
     setLoading(true)
     setError(null)
+    setFinalizedThreshold(null)
     setData(null)
     setAnalysisResults(null)
     setDataMetadata(null)
@@ -185,6 +188,7 @@ function App() {
     }
 
     setDataSource('upload')
+    setFinalizedThreshold(null)
     setUploadedFile(file)
     setSelectedBuiltin(null)
     setCurrentStep(1)
@@ -210,6 +214,7 @@ function App() {
   // Clear upload and go back to built-in
   const handleClearUpload = async () => {
     setUploadedFile(null)
+    setFinalizedThreshold(null)
     setDataSource('builtin')
     setSelectedBuiltin('lynx_hare')
     setData(null)
@@ -370,11 +375,14 @@ function App() {
                 loading={loading}
                 featureNames={featureNames}
                 timeColumn={timeColumn}
+                onConfigChange={handleConfigChange}
               />
               <ModelSelectionPanel
                 data={data}
                 results={analysisResults}
                 config={config}
+                finalizedThreshold={finalizedThreshold}
+                onFinalizeEquation={() => setFinalizedThreshold(config.threshold)}
                 active={currentStep === 5}
                 loading={loading}
                 featureNames={featureNames}
@@ -389,6 +397,7 @@ function App() {
                 onThresholdChange={threshold => handleConfigChange('threshold', threshold)}
                 featureNames={featureNames}
                 timeColumn={timeColumn}
+                finalizedThreshold={finalizedThreshold}
               />
               <MethodologyPanel active={isMethodology} />
             </div>

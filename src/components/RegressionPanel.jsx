@@ -1,6 +1,8 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react'
 import { Zap, TrendingUp, Filter, SlidersHorizontal, Target, RefreshCw } from 'lucide-react'
 import * as d3 from 'd3'
+import MathExpression from './MathExpression'
+import { equationToLatex } from '../utils/equationFormat'
 
 // Math utilities
 const mathMultiply = (A, B) => {
@@ -178,7 +180,7 @@ const computeDerivatives = (data, featureNames, timeColumn, method) => {
   return result
 }
 
-function RegressionPanel({ data, results, config, active, loading, featureNames, timeColumn }) {
+function RegressionPanel({ data, results, config, active, loading, featureNames, timeColumn, onConfigChange }) {
   const chartRef = useRef(null)
   const sparsityRef = useRef(null)
   const [selectedEqIdx, setSelectedEqIdx] = useState(0)
@@ -468,8 +470,10 @@ function RegressionPanel({ data, results, config, active, loading, featureNames,
               min="0.001"
               max="0.5"
               step="0.001"
-              value={config.threshold}
-              readOnly
+              value={config.threshold ?? 0.05}
+              onChange={event => onConfigChange?.('threshold', Number(event.target.value))}
+              disabled={loading}
+              aria-label="STLSQ threshold"
               style={{width: '200px'}}
             />
             <span style={{fontFamily: 'monospace', color: 'var(--accent-primary)', minWidth: '60px'}}>
@@ -513,22 +517,26 @@ function RegressionPanel({ data, results, config, active, loading, featureNames,
           </div>
         </div>
         <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.5rem'}}>
-          {featureNames.map((f, i) => (
-            <div key={f} style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
-              <h4 style={{color: 'var(--accent-primary)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-                <span style={{fontFamily: 'monospace'}}>d{f}/dt</span>
-                <span className="badge badge-primary">{metrics[f]?.active_terms || 0} terms</span>
-              </h4>
-              <div className="equation-block" style={{fontSize: '1rem', whiteSpace: 'pre-wrap'}}>
-                {equations[i] || 'No equation'}
+          {featureNames.map((f, i) => {
+            const featureMetrics = metrics[`feature_${i}`] || metrics[f] || {}
+            const equation = equations[i]
+            return (
+              <div key={f} style={{padding: '1rem', background: 'var(--bg-tertiary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)'}}>
+                <h4 style={{color: 'var(--accent-primary)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
+                  <span style={{fontFamily: 'monospace'}}>d{f}/dt</span>
+                  <span className="badge badge-primary">{featureMetrics.activeTerms ?? featureMetrics.active_terms ?? 0} terms</span>
+                </h4>
+                {equation
+                  ? <MathExpression displayMode latex={equationToLatex(equation, featureNames)} />
+                  : <div className="equation-block">No equation</div>}
+                <div style={{marginTop: '0.75rem', fontSize: '0.8rem', color: 'var(--fg-muted)'}}>
+                  R² = {Number.isFinite(featureMetrics.R2) ? featureMetrics.R2.toFixed(4) : 'N/A'} |
+                  AIC = {Number.isFinite(featureMetrics.AIC) ? featureMetrics.AIC.toFixed(1) : 'N/A'} |
+                  BIC = {Number.isFinite(featureMetrics.BIC) ? featureMetrics.BIC.toFixed(1) : 'N/A'}
+                </div>
               </div>
-              <div style={{marginTop: '0.75rem', fontSize: '0.8rem', color: 'var(--fg-muted)'}}>
-                R² = {metrics[f]?.R2?.toFixed(4) || 'N/A'} |
-                AIC = {metrics[f]?.AIC?.toFixed(1) || 'N/A'} |
-                BIC = {metrics[f]?.BIC?.toFixed(1) || 'N/A'}
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       </div>
 
