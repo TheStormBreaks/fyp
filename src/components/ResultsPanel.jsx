@@ -1101,7 +1101,7 @@ for eq in model.equations(feature_names):
               </h4>
               <ul style={{paddingLeft: '1.5rem', lineHeight: '2'}}>
                 <li>Time-series cross-validation</li>
-                <li>Pareto front analysis</li>
+                <li>Held-out metrics for SINDy and regression predictions</li>
                 <li>Residual diagnostics</li>
                 <li>{nFeatures === 2 ? 'Phase portrait verification' : 'Feature projection analysis'}</li>
               </ul>

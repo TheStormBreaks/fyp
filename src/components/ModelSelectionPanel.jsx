@@ -394,7 +394,7 @@ function ModelSelectionPanel({ data, results, config, finalizedThreshold, onFina
             <li>Compute full STLSQ path across λ ∈ [10⁻³, 1]</li>
             <li>Evaluate each model via TimeSeries CV</li>
             <li>Compute AIC/BIC for each candidate</li>
-            <li>Identify Pareto front (accuracy vs complexity)</li>
+            <li>Compare validation metrics across candidate thresholds</li>
             <li>Select model at "elbow" or via information criterion</li>
           </ol>
 
